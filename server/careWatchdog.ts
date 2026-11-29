@@ -240,6 +240,38 @@ export async function controllaCanali(userId = OWNER_USER_ID): Promise<StatoCana
 /* ------------------------------------------------------------------ */
 
 const chiaveAllarme = (canale: string) => `care_allarme_${canale}`;
+const chiaveUltimoAvviso = (canale: string) => `care_allarme_${canale}_ultimo_avviso`;
+
+/**
+ * Ogni quanto si ripete l'avviso mentre un canale RESTA in allarme.
+ *
+ * Fino al 28/11/2026 l'avviso partiva solo sul fronte di salita: un messaggio,
+ * una volta, poi silenzio per sempre. Se quell'unico messaggio si perdeva fra
+ * le altre notifiche, il canale poteva restare rotto per settimane senza che
+ * nessuno lo sapesse (la mail di Rayvano del 08/11, ordine #1265, e' rimasta
+ * senza risposta e il pacco e' partito con la taglia sbagliata). Una volta al
+ * giorno e' abbastanza raro da non diventare rumore e abbastanza spesso da non
+ * far passare un'altra settimana.
+ */
+export const PROMEMORIA_ALLARME_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Decide se mandare l'avviso in questo giro. Funzione pura.
+ *  - entra in allarme adesso -> si';
+ *  - era gia' in allarme -> si' solo se l'ultimo avviso ha piu' di 24 ore
+ *    (o non ne sappiamo la data, per gli allarmi nati prima di questa regola).
+ */
+export function deveAvvisare(
+  inAllarme: boolean,
+  eraInAllarme: boolean,
+  ultimoAvvisoMs: number | null,
+  adessoMs: number,
+): boolean {
+  if (!inAllarme) return false;
+  if (!eraInAllarme) return true;
+  if (ultimoAvvisoMs === null || !Number.isFinite(ultimoAvvisoMs)) return true;
+  return adessoMs - ultimoAvvisoMs >= PROMEMORIA_ALLARME_MS;
+}
 
 /**
  * Un giro di controllo.
@@ -276,11 +308,14 @@ export async function giroWatchdog(userId = OWNER_USER_ID): Promise<{
       }
     }
 
-    if (s.inAllarme && !eraInAllarme) {
-      nuoviAllarmi.push(s.etichetta);
-      await avvisaSuTelegram(
+    const ultimoAvvisoRaw = settings[chiaveUltimoAvviso(s.chiave)];
+    const ultimoAvviso = ultimoAvvisoRaw ? Number(ultimoAvvisoRaw) : null;
+    const adesso = Date.now();
+    if (deveAvvisare(s.inAllarme, eraInAllarme, ultimoAvviso, adesso)) {
+      if (!eraInAllarme) nuoviAllarmi.push(s.etichetta);
+      const inviato = await avvisaSuTelegram(
         [
-          "🔕 <b>Canale clienti muto</b>",
+          eraInAllarme ? "🔕 <b>Canale clienti ANCORA muto</b> (promemoria giornaliero)" : "🔕 <b>Canale clienti muto</b>",
           `<b>${s.etichetta}</b>: ${s.motivo}`,
           s.ultimoMessaggio
             ? `Ultimo messaggio: ${new Date(s.ultimoMessaggio).toLocaleString("it-IT")}`
@@ -289,6 +324,9 @@ export async function giroWatchdog(userId = OWNER_USER_ID): Promise<{
           "Un cliente potrebbe averti scritto senza che tu lo veda.",
         ].join("\n"),
       );
+      // Si registra l'orario solo se Telegram ha accettato: se l'invio fallisce
+      // si riprova al giro dopo invece di aspettare altre 24 ore.
+      if (inviato) await upsertUserSetting(userId, chiaveUltimoAvviso(s.chiave), String(adesso));
     }
     if (!s.inAllarme && eraInAllarme) rientrati.push(s.etichetta);
 

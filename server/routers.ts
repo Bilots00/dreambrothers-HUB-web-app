@@ -34,6 +34,7 @@ import {
 import { addWatchlistChannel, refreshWatchlistChannel, refreshAllWatchlistChannels } from "./watchlistService";
 import { sincronizzaChargebacks, eAperto } from "./shopifyChargebacks";
 import { controllaCanali, giroWatchdog } from "./careWatchdog";
+import { chiavePubblica, iscrivi, quantiIscritti, avvisaSulTelefono } from "./webPush";
 import { dreamTeamStanza, dreamTeamAgenti, dreamTeamInvia } from "./dreamTeam";
 import { musicRouter } from "./music/router";
 import { getApifyBudget } from "./apifyBudget";
@@ -1698,6 +1699,20 @@ DELIVERABLE: mantieni il FORMATO/struttura che fa funzionare il contenuto (hook 
   }),
 
   // ─── Customer Care (inbox unificata) ─────────────────────────────────────────
+  // Notifiche sul telefono dalla PWA (Web Push): vedi server/webPush.ts
+  push: router({
+    stato: protectedProcedure.query(async () => ({ chiave: await chiavePubblica(), iscritti: await quantiIscritti() })),
+    iscrivi: protectedProcedure
+      .input(z.object({
+        endpoint: z.string().url(),
+        keys: z.object({ p256dh: z.string().min(10), auth: z.string().min(4) }),
+        etichetta: z.string().max(80).optional(),
+      }))
+      .mutation(async ({ input }) => ({ success: true, iscritti: await iscrivi(input) })),
+    prova: protectedProcedure.mutation(async () =>
+      avvisaSulTelefono({ titolo: "🔔 DB Hub", testo: "Notifiche attive: qui arrivano i messaggi dei clienti.", url: "/care", tag: "prova" })),
+  }),
+
   customerCare: router({
     list: protectedProcedure.query(async ({ ctx }) => {
       const convos = await getCsConversationsForUser(ctx.user.id);

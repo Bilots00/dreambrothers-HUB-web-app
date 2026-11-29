@@ -1,7 +1,7 @@
 // DreamBrothers Hub — service worker.
 // Bumpa VERSION a ogni deploy che cambia la shell: il vecchio cache viene buttato
 // in activate e i client ripartono puliti.
-const VERSION = "v2";
+const VERSION = "v3";
 const SHELL_CACHE = `dbhub-shell-${VERSION}`;
 const ASSET_CACHE = `dbhub-assets-${VERSION}`;
 // SHELL_URL è la copia viva dell'app (aggiornata a ogni navigazione riuscita);
@@ -82,4 +82,35 @@ self.addEventListener("fetch", (event) => {
       }),
     );
   }
+});
+
+
+// ---------------------------------------------------------------------------
+// Notifiche push (Web Push): un messaggio cliente arriva sul telefono anche con
+// l'app chiusa. Il server manda {title, body, url, tag}; vedi server/webPush.ts.
+self.addEventListener("push", (event) => {
+  let d = {};
+  try { d = event.data ? event.data.json() : {}; } catch { d = { body: event.data && event.data.text() }; }
+  const title = d.title || "DB Hub";
+  event.waitUntil(self.registration.showNotification(title, {
+    body: d.body || "",
+    icon: "/icons/icon-192.png",
+    badge: "/icons/icon-192.png",
+    tag: d.tag || undefined,
+    renotify: Boolean(d.tag),
+    data: { url: d.url || "/care" },
+    vibrate: [120, 60, 120],
+  }));
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const url = (event.notification.data && event.notification.data.url) || "/care";
+  event.waitUntil((async () => {
+    const tutti = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    for (const c of tutti) {
+      if ("focus" in c) { await c.focus(); if ("navigate" in c) await c.navigate(url).catch(() => {}); return; }
+    }
+    await self.clients.openWindow(url);
+  })());
 });

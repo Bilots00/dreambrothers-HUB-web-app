@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { valuta } from "./careWatchdog";
+import { valuta, deveAvvisare, PROMEMORIA_ALLARME_MS } from "./careWatchdog";
 
 const email = { chiave: "email", etichetta: "Email", soglieOre: 72 };
 
@@ -71,5 +71,23 @@ describe("valuta (cuore del cane da guardia)", () => {
     // Se il canale tace da giorni ED e' in errore, il motivo utile e' l'errore:
     // dice cosa riparare, il silenzio dice solo che qualcosa non va.
     expect(valuta(email, 24 * 10, true, 5).motivo).toMatch(/fallisce/);
+  });
+});
+
+describe("deveAvvisare (promemoria finche' il canale resta rotto)", () => {
+  const ora = 1_800_000_000_000;
+  it("avvisa quando un canale entra in allarme", () => {
+    expect(deveAvvisare(true, false, null, ora)).toBe(true);
+  });
+  it("non avvisa se il canale e' sano", () => {
+    expect(deveAvvisare(false, true, null, ora)).toBe(false);
+    expect(deveAvvisare(false, false, ora - 1, ora)).toBe(false);
+  });
+  it("ripete l'avviso ogni 24 ore mentre l'allarme resta acceso", () => {
+    expect(deveAvvisare(true, true, ora - PROMEMORIA_ALLARME_MS + 60_000, ora)).toBe(false);
+    expect(deveAvvisare(true, true, ora - PROMEMORIA_ALLARME_MS, ora)).toBe(true);
+  });
+  it("avvisa subito un allarme vecchio di cui non sappiamo la data dell'ultimo avviso", () => {
+    expect(deveAvvisare(true, true, null, ora)).toBe(true);
   });
 });

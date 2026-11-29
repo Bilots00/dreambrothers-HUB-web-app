@@ -12,6 +12,7 @@ import {
 } from "../db";
 import { classifica, estraiDalModuloShopify, testoNotifica } from "../careClienti";
 import { avvisaSuTelegram } from "../shopifyChargebacks";
+import { avvisaSulTelefono } from "../webPush";
 
 // The local Claude agent is considered "online" if it pinged the heartbeat within this window.
 const LOCAL_AGENT_ONLINE_MS = 120_000;
@@ -97,6 +98,14 @@ export function registerCareRoutes(app: Express) {
         avvisaSuTelegram(
           testoNotifica({ channel: canale, handle, nome, testo: corpo, conversationId }),
         ).catch((err) => console.warn("[care/ingest] notifica non partita:", err));
+        // Stessa notifica anche sul telefono, dalla PWA installata (Web Push).
+        const etichetta: Record<string, string> = { email: "Email", whatsapp: "WhatsApp", instagram: "Instagram", facebook: "Facebook" };
+        void avvisaSulTelefono({
+          titolo: `💬 ${etichetta[canale] ?? canale}: ${nome || handle}`,
+          testo: corpo.replace(/\s+/g, " ").trim(),
+          url: "/care",
+          tag: `care-${conversationId}`,
+        });
       } else {
         console.log(`[care/ingest] non notificato (${verdetto.motivo}): ${handle}`);
       }
@@ -251,6 +260,14 @@ export function registerCareRoutes(app: Express) {
       const by: "claude" | "openai" | "human" =
         handledBy === "openai" ? "openai" : handledBy === "human" ? "human" : "claude";
       const sender: "ai" | "human" = by === "human" ? "human" : "ai";
+      if (needsHuman) {
+        void avvisaSulTelefono({
+          titolo: "⚠️ Da decidere tu (Customer Care)",
+          testo: String(reason ?? "Un cliente aspetta una tua decisione"),
+          url: "/care/urgent",
+          tag: `care-${conversationId}`,
+        });
+      }
       const messageId = await recordCsReply({
         conversationId: Number(conversationId),
         text: text ?? null,

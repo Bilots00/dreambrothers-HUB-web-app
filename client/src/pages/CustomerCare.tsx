@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
+import { PhoneNotifications } from "@/components/PhoneNotifications";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 type Channel = "ig_dm" | "ig_comment" | "facebook" | "email" | "whatsapp";
@@ -112,10 +113,12 @@ export default function CustomerCare() {
             <h1 className="text-lg font-bold">Customer Care</h1>
             <p className="text-xs text-muted-foreground">Tutte le conversazioni clienti (DM, commenti, email, WhatsApp) in un unico posto</p>
           </div>
+          <div className="ml-auto flex items-center gap-2 flex-wrap justify-end">
+          <PhoneNotifications />
           <button
             onClick={() => setShowAuto((v) => !v)}
             title="Imposta, per ogni canale, se l'AI risponde da sola e quanti secondi aspetta prima di rispondere."
-            className="ml-auto flex items-center gap-2 text-xs px-3 py-2 rounded-xl transition-colors"
+            className="flex items-center gap-2 text-xs px-3 py-2 rounded-xl transition-colors"
             style={{
               background: autoOnCount > 0 ? "oklch(0.6 0.18 145 / 0.12)" : "oklch(0.3 0.02 260 / 0.35)",
               border: autoOnCount > 0 ? "1px solid oklch(0.6 0.18 145 / 0.3)" : "1px solid oklch(0.3 0.02 260)",
@@ -125,6 +128,7 @@ export default function CustomerCare() {
             <Bot className="w-3.5 h-3.5" />
             <span>Risposte automatiche AI: <b>{autoOnCount}/4 canali ON</b></span>
           </button>
+          </div>
         </div>
 
         {/* Per-channel automation panel */}
