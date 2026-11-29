@@ -93,21 +93,46 @@ function dataDa(v: unknown): Date | undefined {
  * configurato, il chargeback arriva anche sul telefono. Senza le due variabili
  * la funzione non fa nulla e non rompe niente — la riga a DB e' gia' salva.
  */
+/**
+ * Fino al 29/11/2026 qui si usavano solo TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID: su
+ * Railway non erano impostate e la funzione tornava false in silenzio, quindi
+ * nessuna notifica clienti e' mai partita. Ora, se mancano o Telegram rifiuta,
+ * passa dal webhook n8n "Lily avvisa", che ha gia' la credenziale del bot Lily.
+ */
+const LILY_AVVISA_URL =
+  process.env.LILY_NOTIFY_URL || "https://primary-production-19a9c.up.railway.app/webhook/lily-avvisa-k4w9t2zq7m";
+
+async function viaLily(testo: string): Promise<boolean> {
+  try {
+    const r = await fetch(LILY_AVVISA_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: testo }),
+    });
+    if (!r.ok) console.warn("[telegram] webhook Lily ha risposto", r.status);
+    return r.ok;
+  } catch (err) {
+    console.warn("[telegram] webhook Lily irraggiungibile:", err);
+    return false;
+  }
+}
+
 export async function avvisaSuTelegram(testo: string): Promise<boolean> {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const chatId = process.env.TELEGRAM_CHAT_ID;
-  if (!token || !chatId) return false;
+  if (!token || !chatId) return viaLily(testo);
   try {
     const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ chat_id: chatId, text: testo, parse_mode: "HTML", disable_web_page_preview: true }),
     });
-    if (!r.ok) console.warn("[chargeback] Telegram ha rifiutato:", r.status, await r.text().catch(() => ""));
-    return r.ok;
+    if (r.ok) return true;
+    console.warn("[chargeback] Telegram ha rifiutato:", r.status, await r.text().catch(() => ""));
+    return viaLily(testo);
   } catch (err) {
     console.warn("[chargeback] Telegram irraggiungibile:", err);
-    return false;
+    return viaLily(testo);
   }
 }
 
