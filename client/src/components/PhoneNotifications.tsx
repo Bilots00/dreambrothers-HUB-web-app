@@ -18,7 +18,7 @@ type Stato = "non-supportato" | "da-attivare" | "bloccato" | "attivo";
  * Un tasto: "Attiva notifiche sul telefono". Chiede il permesso, iscrive questo
  * telefono al Web Push e manda subito una notifica di prova. Dopo resta verde.
  */
-export function PhoneNotifications() {
+export function PhoneNotifications({ banner = false }: { banner?: boolean } = {}) {
   const statoQ = trpc.push.stato.useQuery(undefined, { refetchOnWindowFocus: false });
   const iscriviM = trpc.push.iscrivi.useMutation();
   const provaM = trpc.push.prova.useMutation();
@@ -67,9 +67,34 @@ export function PhoneNotifications() {
     }
   }
 
-  if (stato === "non-supportato") return null;
-
   const attivo = stato === "attivo";
+
+  // Barra in cima a ogni pagina finche' le notifiche non sono attive: impossibile non vederla.
+  if (banner) {
+    if (attivo) return null;
+    const testo =
+      stato === "non-supportato"
+        ? "Questa app non puo' mandarti notifiche. Apri il DB Hub da Google Chrome e installalo da li': menu ⋮ > Installa app."
+        : stato === "bloccato"
+        ? "Notifiche bloccate: Impostazioni del telefono > App > DB Hub > Notifiche > Attiva."
+        : "Vuoi sul telefono ogni messaggio dei clienti (email, modulo contatti, WhatsApp)?";
+    return (
+      <div className="mb-4 rounded-xl px-4 py-3 flex items-center gap-3 flex-wrap"
+        style={{ background: "oklch(0.72 0.18 60 / 0.15)", border: "1px solid oklch(0.72 0.18 60 / 0.5)" }}>
+        <Bell className="w-4 h-4 shrink-0" style={{ color: "oklch(0.8 0.15 70)" }} />
+        <span className="text-sm flex-1 min-w-[180px]">{testo}</span>
+        {stato === "da-attivare" && (
+          <button onClick={attiva} disabled={lavoro}
+            className="text-sm font-semibold px-4 py-2 rounded-lg"
+            style={{ background: "oklch(0.72 0.18 60)", color: "#111" }}>
+            {lavoro ? "Attivo..." : "ATTIVA NOTIFICHE"}
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  if (stato === "non-supportato") return null;
   return (
     <button
       onClick={attivo ? () => provaM.mutate(undefined, { onSuccess: () => toast.success("Notifica di prova inviata.") }) : attiva}

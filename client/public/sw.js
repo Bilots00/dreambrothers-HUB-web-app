@@ -1,7 +1,7 @@
 // DreamBrothers Hub — service worker.
 // Bumpa VERSION a ogni deploy che cambia la shell: il vecchio cache viene buttato
 // in activate e i client ripartono puliti.
-const VERSION = "v3";
+const VERSION = "v4";
 const SHELL_CACHE = `dbhub-shell-${VERSION}`;
 const ASSET_CACHE = `dbhub-assets-${VERSION}`;
 // SHELL_URL è la copia viva dell'app (aggiornata a ogni navigazione riuscita);
