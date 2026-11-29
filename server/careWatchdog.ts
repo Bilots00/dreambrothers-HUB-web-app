@@ -47,7 +47,10 @@ export type Canale = {
  * lavoravano davvero non li guardava nessuno.
  */
 export const CANALI: Canale[] = [
-  { chiave: "email", etichetta: "Email", soglieOre: 72, workflowId: "DPfqaBTN0WXvjEPi" },
+  // 29/11/2026: le mail entrano dal ponte b1sGoeuDoYKQsSQo (Claude legge Gmail col
+  // connettore e consegna qui). Il vecchio DPfqaBTN0WXvjEPi (Gmail OAuth, revocato) e'
+  // spento apposta: se restasse qui il watchdog lo riaccenderebbe ogni ora.
+  { chiave: "email", etichetta: "Email", soglieOre: 72, workflowId: "b1sGoeuDoYKQsSQo" },
   { chiave: "whatsapp", etichetta: "WhatsApp", soglieOre: 168, workflowId: "sjeSkS7Eh7jTZ1Iv" },
 ];
 
