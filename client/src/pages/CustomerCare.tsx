@@ -77,10 +77,12 @@ export default function CustomerCare() {
     starred: convos.filter((c) => c.starred).length,
   };
 
-  const FOLDERS: { id: string; label: string; icon: ElementType; count?: number; danger?: boolean }[] = [
+  // I non letti sono la cosa da vedere per prima: in alto e in blu acceso.
+  // "Da rivedere" resta rosso ma viene dopo (sono i casi in cui l'AI chiede una decisione).
+  const FOLDERS: { id: string; label: string; icon: ElementType; count?: number; danger?: boolean; accent?: string }[] = [
     { id: "all", label: "Inbox", icon: Inbox, count: counts.all },
+    { id: "unread", label: "Non letti", icon: Bell, count: counts.unread, accent: "oklch(0.62 0.19 250)" },
     { id: "needs_human", label: "Da rivedere", icon: AlertTriangle, count: counts.needs_human, danger: true },
-    { id: "unread", label: "Non letti", icon: Bell, count: counts.unread },
     { id: "starred", label: "Speciali", icon: Star, count: counts.starred },
     { id: "ig_dm", label: "Instagram DM", icon: Instagram },
     { id: "ig_comment", label: "Commenti IG", icon: MessageSquare },
@@ -179,10 +181,10 @@ export default function CustomerCare() {
               <button key={f.id} onClick={() => setFolder(f.id)}
                 className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-sm transition-all mb-0.5"
                 style={{ background: active ? "oklch(0.65 0.2 265 / 0.15)" : "transparent", color: active ? "oklch(0.97 0.005 260)" : "oklch(0.6 0.02 260)" }}>
-                <Icon className="w-4 h-4 shrink-0" style={{ color: f.danger ? "oklch(0.65 0.2 25)" : undefined }} />
+                <Icon className="w-4 h-4 shrink-0" style={{ color: f.danger ? "oklch(0.65 0.2 25)" : f.accent }} />
                 <span className="flex-1 truncate">{f.label}</span>
                 {f.count ? (
-                  <span className="text-xs px-1.5 rounded-full font-medium" style={{ background: f.danger ? "oklch(0.65 0.2 25)" : "oklch(0.3 0.02 260)", color: "white" }}>{fmtCount(f.count)}</span>
+                  <span className="text-xs px-1.5 rounded-full font-medium" style={{ background: f.danger ? "oklch(0.65 0.2 25)" : f.accent ?? "oklch(0.3 0.02 260)", color: "white" }}>{fmtCount(f.count)}</span>
                 ) : null}
               </button>
             );

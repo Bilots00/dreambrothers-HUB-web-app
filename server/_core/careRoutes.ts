@@ -9,10 +9,12 @@ import {
   conversationHasPending,
   getCsConversationsForUser,
   deleteCsConversation,
+  getCsMessagesForConversation,
+  updateCsConversation,
 } from "../db";
 import { classifica, estraiDalModuloShopify, testoNotifica } from "../careClienti";
 import { avvisaSuTelegram } from "../shopifyChargebacks";
-import { avvisaSulTelefono } from "../webPush";
+import { avvisaSulTelefono, quantiIscritti } from "../webPush";
 
 // The local Claude agent is considered "online" if it pinged the heartbeat within this window.
 const LOCAL_AGENT_ONLINE_MS = 120_000;
@@ -180,6 +182,39 @@ export function registerCareRoutes(app: Express) {
     } catch (err) {
       console.warn("[care/admin/conversations] error:", err);
       res.status(500).json({ error: "list failed" });
+    }
+  });
+
+  // Diagnosi notifiche telefono/PC: quanti dispositivi iscritti e invio di una notifica di prova.
+  app.post("/api/push/prova", async (req: Request, res: Response) => {
+    if (!checkSecret(req, res)) return;
+    const iscritti = await quantiIscritti();
+    const r = await avvisaSulTelefono({ titolo: "🔔 DB Hub", testo: "Notifica di prova: se la vedi, le notifiche funzionano.", url: "/care", tag: "prova" });
+    res.json({ success: true, iscritti, ...r });
+  });
+
+  // Pulizia: archivia (non cancella) le conversazioni che il classificatore oggi
+  // riconosce come rumore (newsletter, notifiche di servizio). Restano in "Archiviati".
+  app.post("/api/care/admin/archivia-rumore", async (req: Request, res: Response) => {
+    if (!checkSecret(req, res)) return;
+    try {
+      const convos = await getCsConversationsForUser(OWNER_USER_ID);
+      const archiviate: string[] = [];
+      for (const c of convos) {
+        if (c.status === "archived") continue;
+        const msgs = await getCsMessagesForConversation(c.id);
+        const ultimo = [...msgs].reverse().find((m) => m.direction === "in");
+        if (!ultimo) continue;
+        const v = classifica({ channel: c.channel, handle: c.customerHandle, nome: c.customerName, testo: String(ultimo.text ?? "") });
+        if (!v.cliente) {
+          await updateCsConversation(c.id, { status: "archived", unread: false });
+          archiviate.push(`${c.customerName ?? c.customerHandle}: ${v.motivo}`);
+        }
+      }
+      res.json({ success: true, archiviate });
+    } catch (err) {
+      console.warn("[care/admin/archivia-rumore] error:", err);
+      res.status(500).json({ error: "archivia failed" });
     }
   });
 
