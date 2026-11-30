@@ -131,6 +131,12 @@ const DOMINI_RUMORE = [
   "mailchimp.com",
   "stripe.com",
   "paypal.com",
+  "parcelpanel.net",
+  "parcelpanel.com",
+  "shopify.com",
+  "shopifyemail.com",
+  "microsoft.com",
+  "accountprotection.microsoft.com",
 ];
 
 /**
@@ -147,6 +153,8 @@ const PITCH = [
   /\bporto \d+[-–]\d+ ordini\b/i,
   /\bdarmi il \d+%\b/i,
 ];
+
+const NEWSLETTER = /(unsubscribe|disiscriv|annulla (l'|la )?iscrizione|email preferences|preferenze (e-?mail|di posta)|manage (your )?(email|subscription|preferences)|view (this|it) in (your )?browser|visualizza (nel|in) (tuo )?browser|you('| a)re receiving this|hai ricevuto questa (e-?mail|newsletter))/i;
 
 function dominio(handle: string): string {
   const m = String(handle ?? "").toLowerCase().match(/@([^>\s]+)$/);
@@ -196,6 +204,13 @@ export function classifica(m: MessaggioInCare): Verdetto {
   const rumoroso = DOMINI_RUMORE.find((d) => dom === d || dom.endsWith(`.${d}`));
   if (rumoroso) {
     return { cliente: false, motivo: `dominio di servizio (${rumoroso})` };
+  }
+
+  // Un cliente non mette mai un link per disiscriversi o "vedi nel browser": chi ce
+  // l'ha e' una newsletter o un'email di marketing (30/11/2026: "BFCM Prep", WATC,
+  // Dreamstime, Caspar passavano tutte come clienti e facevano suonare il telefono).
+  if (NEWSLETTER.test(testo)) {
+    return { cliente: false, motivo: "newsletter o email di marketing (link di disiscrizione)" };
   }
 
   const pitch = PITCH.find((re) => re.test(testo));

@@ -178,3 +178,16 @@ describe("ordiniCitati", () => {
     expect(ordiniCitati("costa 55.90 euro, taglia S")).toEqual([]);
   });
 });
+
+describe("newsletter e marketing non suonano", () => {
+  it("scarta chi ha il link di disiscrizione", () => {
+    expect(classifica({ channel: "email", handle: "info@watc-studio.com", testo: "BLACK WEEK. No longer want to receive these emails? Unsubscribe" }).cliente).toBe(false);
+    expect(classifica({ channel: "email", handle: "news@brand.it", testo: "Offerte. Se non vuoi piu' riceverle disiscriviti qui" }).cliente).toBe(false);
+  });
+  it("il cliente vero passa ancora", () => {
+    expect(classifica({ channel: "email", handle: "rayvano070@icloud.com", testo: "the s is wrong can you make that a size M" }).cliente).toBe(true);
+  });
+  it("il modulo contatti di Shopify passa anche se shopify.com e' in lista", () => {
+    expect(classifica({ channel: "email", handle: "mailer@shopify.com", testo: "Name: Mario\nEmail: mario@x.com\nBody: dove e' il mio ordine?" }).cliente).toBe(true);
+  });
+});
