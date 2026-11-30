@@ -191,3 +191,16 @@ describe("newsletter e marketing non suonano", () => {
     expect(classifica({ channel: "email", handle: "mailer@shopify.com", testo: "Name: Mario\nEmail: mario@x.com\nBody: dove e' il mio ordine?" }).cliente).toBe(true);
   });
 });
+
+describe("marketing dei brand non suona (Adobe Stock 30/11)", () => {
+  it("scarta mail@mail.adobe.com e i sottodomini da invio massivo", () => {
+    expect(classifica({ channel: "email", handle: "mail@mail.adobe.com", testo: "Cattura i momenti che contano davvero" }).cliente).toBe(false);
+    expect(classifica({ channel: "email", handle: "store@email.brand.com", testo: "Saldi" }).cliente).toBe(false);
+    expect(classifica({ channel: "email", handle: "x@news.marchio.it", testo: "Novita" }).cliente).toBe(false);
+  });
+  it("i clienti con gmail, icloud, outlook passano", () => {
+    expect(classifica({ channel: "email", handle: "chaumelanie@gmail.com", testo: "where is my hoodie?" }).cliente).toBe(true);
+    expect(classifica({ channel: "email", handle: "mario.rossi@outlook.it", testo: "taglia sbagliata" }).cliente).toBe(true);
+    expect(classifica({ channel: "email", handle: "anna@studio-anna.it", testo: "vorrei un quadro personalizzato" }).cliente).toBe(true);
+  });
+});

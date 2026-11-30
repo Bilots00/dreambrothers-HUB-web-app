@@ -96,7 +96,16 @@ const CANALI_UMANI = /^(whatsapp|wa|instagram|ig|facebook|fb|messenger)/i;
 
 /** Caselle che non rispondono mai: nessuna persona dietro. */
 const MITTENTI_AUTOMATICI =
-  /^(no-?reply|do-?not-?reply|noreply|mailer-daemon|bounce|bounces|postmaster|notifications?|newsletter|news|info\.?bot)@/i;
+  /^(no-?reply|do-?not-?reply|noreply|mailer-daemon|bounce|bounces|postmaster|notifications?|newsletter|news|info\.?bot|mail|email|marketing|promo|promotions|offers|deals|updates|team|hello|crm|campaigns?)@/i;
+
+/**
+ * Sottodomini da invio massivo: le aziende mandano il marketing da mail.adobe.com,
+ * email.brand.com, e.brand.com, news.brand.it... Un cliente scrive da gmail.com,
+ * icloud.com, outlook.it: mai da un sottodominio cosi'. (30/11/2026: Adobe Stock da
+ * mail@mail.adobe.com notificato come "Nuovo messaggio cliente".)
+ */
+const SOTTODOMINIO_MASSIVO =
+  /^(mail|email|e|em|eml|news|newsletter|mailing|marketing|mkt|send|sender|bounce|reply|t|go|info|promo|campaign|crm)\.[^.]+\.[a-z.]+$/i;
 
 /**
  * Domini che scrivono per lavoro loro, non per comprare da noi.
@@ -137,6 +146,17 @@ const DOMINI_RUMORE = [
   "shopifyemail.com",
   "microsoft.com",
   "accountprotection.microsoft.com",
+  "adobe.com",
+  "canva.com",
+  "godaddy.com",
+  "linkedin.com",
+  "facebookmail.com",
+  "meta.com",
+  "wix.com",
+  "squarespace.com",
+  "printumo.com",
+  "gelato.com",
+  "prodigi.com",
 ];
 
 /**
@@ -201,6 +221,9 @@ export function classifica(m: MessaggioInCare): Verdetto {
   }
 
   const dom = dominio(handle);
+  if (SOTTODOMINIO_MASSIVO.test(dom)) {
+    return { cliente: false, motivo: `invio massivo da sottodominio (${dom})` };
+  }
   const rumoroso = DOMINI_RUMORE.find((d) => dom === d || dom.endsWith(`.${d}`));
   if (rumoroso) {
     return { cliente: false, motivo: `dominio di servizio (${rumoroso})` };
