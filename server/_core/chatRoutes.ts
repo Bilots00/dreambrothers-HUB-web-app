@@ -19,6 +19,7 @@ import {
   handleVisitatore,
   nomeVisitatore,
 } from "../liveChat";
+import { messaggioRicerca, messaggioArtFinder } from "../tracciaSito";
 
 // Live chat del sito (client/public/chat-widget.js). Rotte PUBBLICHE: le chiama il
 // browser del cliente da dream-brothers.it, quindi niente segreto, ma CORS stretto,
@@ -35,7 +36,35 @@ const limiteInvio = new LimiteMessaggi(20, 10 * 60_000);
 // Il polling e' ogni 4 secondi a chat aperta: 300 letture in 10 minuti lasciano margine.
 const limiteLettura = new LimiteMessaggi(300, 10 * 60_000);
 
+// Avvisi dal sito (ricerche, quiz): limiti per IP, piu' larghi per le ricerche.
+const limiteRicerche = new LimiteMessaggi(30, 10 * 60_000);
+const limiteQuiz = new LimiteMessaggi(5, 10 * 60_000);
+
 const sviluppo = process.env.NODE_ENV === "development";
+
+/**
+ * Ricerche e quiz vanno sul bot "del sito" se su Railway ci sono
+ * TELEGRAM_SITE_BOT_TOKEN e TELEGRAM_SITE_CHAT_ID; altrimenti sul bot di Lily,
+ * cosi' nessun avviso si perde mentre il bot vecchio viene rigenerato.
+ */
+async function avvisaSito(testo: string): Promise<void> {
+  const token = process.env.TELEGRAM_SITE_BOT_TOKEN;
+  const chatId = process.env.TELEGRAM_SITE_CHAT_ID;
+  if (token && chatId) {
+    try {
+      const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chat_id: chatId, text: testo, parse_mode: "HTML", disable_web_page_preview: true }),
+      });
+      if (r.ok) return;
+      console.warn("[track] Telegram (bot del sito) ha rifiutato:", r.status);
+    } catch (err) {
+      console.warn("[track] Telegram (bot del sito) irraggiungibile:", err);
+    }
+  }
+  await avvisaSuTelegram(testo).catch((err) => console.warn("[track] avviso non partito:", err));
+}
 
 function ipDi(req: Request): string {
   const xff = String(req.headers["x-forwarded-for"] ?? "").split(",")[0].trim();
@@ -98,6 +127,37 @@ export function registerChatRoutes(app: Express) {
   });
 
   app.use("/api/chat", corsLiveChat);
+  app.use("/api/track", corsLiveChat);
+
+  // Ricerca fatta nella barra del sito (prima la mandava il browser a Telegram col token in chiaro).
+  app.post("/api/track/search", (req: Request, res: Response) => {
+    const testo = messaggioRicerca(req.body);
+    if (!testo) {
+      res.status(400).json({ error: "ricerca vuota" });
+      return;
+    }
+    if (!limiteRicerche.consenti(ipDi(req))) {
+      res.status(429).json({ error: "troppe richieste" });
+      return;
+    }
+    void avvisaSito(testo);
+    res.json({ success: true });
+  });
+
+  // Quiz Art Finder completato (stesso motivo: il token stava nella pagina del quiz).
+  app.post("/api/track/art-finder", (req: Request, res: Response) => {
+    const testo = messaggioArtFinder(req.body);
+    if (!testo) {
+      res.status(400).json({ error: "quiz vuoto" });
+      return;
+    }
+    if (!limiteQuiz.consenti(ipDi(req))) {
+      res.status(429).json({ error: "troppe richieste" });
+      return;
+    }
+    void avvisaSito(testo);
+    res.json({ success: true });
+  });
 
   app.post("/api/chat/send", async (req: Request, res: Response) => {
     try {
