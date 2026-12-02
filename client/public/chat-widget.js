@@ -47,7 +47,13 @@
     offsetRight: parseInt(ds.offsetRight || "24", 10),
     offsetBottom: parseInt(ds.offsetBottom || "52", 10),
   };
+  // Senza risposta umana: dopo 2 minuti si chiede l'email (modalita' risparmio).
   var ANTI_FANTASMA_MS = 2 * 60 * 1000;
+  // Con Lily accesa la risposta arriva in pochi secondi: se dopo 1 minuto non c'e',
+  // qualcosa non va e si chiede l'email lo stesso.
+  var ATTESA_LILY_MS = 60 * 1000;
+  var autoreply = false;   // dal server: Lily risponde da sola?
+  var aspettoLily = false; // puntini "sta scrivendo" mentre Lily prepara la risposta
   var STORE_KEY = "db-live-chat-v1";
 
   /* ───────────────────────── testi ───────────────────────── */
@@ -216,6 +222,12 @@
     return fetch(API + path, opts).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (j) { j.__status = r.status; return j; });
     });
+  }
+  function leggiConfig() {
+    return api("/api/chat/config").then(function (r) {
+      autoreply = !!(r && r.success && r.autoreply);
+      return autoreply;
+    }).catch(function () { autoreply = false; return false; });
   }
   function ding() {
     if (S.muted) return;
@@ -421,7 +433,7 @@
   shadow.innerHTML = "<style>" + CSS + "</style>" +
     '<div id="root" role="region" aria-label="' + esc(T.region) + '"></div>';
   var root = shadow.getElementById("root");
-  function mount() { (document.body || document.documentElement).appendChild(host); render(); startPolling(); bindOpeners(); maybeFly(); }
+  function mount() { (document.body || document.documentElement).appendChild(host); render(); startPolling(); bindOpeners(); maybeFly(); leggiConfig(); }
 
   /* ───────────────────────── pezzi di interfaccia ───────────────────────── */
   function ib(cls, icon, label, tipRight) {
@@ -572,7 +584,7 @@
   function renderMessages() {
     if (!els.list) return;
     var all = [{ k: "welcome", kind: "op", text: T.opMsg }].concat(S.msgs);
-    if (typingOn) all.push({ k: "typing", kind: "typing" });
+    if (typingOn || aspettoLily) all.push({ k: "typing", kind: "typing" });
     els.list.innerHTML = all.map(messageHTML).join("");
     var form = els.list.querySelector(".email-form");
     if (form) form.addEventListener("submit", submitEmail);
@@ -589,7 +601,20 @@
     els.list.appendChild(node);
     var form = node.querySelector && node.querySelector(".email-form");
     if (form) form.addEventListener("submit", submitEmail);
+    if (aspettoLily && m.kind !== "typing") mostraPuntini();
     scrollDown();
+  }
+  function mostraPuntini() {
+    if (!els.list || !els.list.isConnected || els.list.querySelector('[data-k="typing"]')) return;
+    var w = document.createElement("div");
+    w.innerHTML = messageHTML({ k: "typing", kind: "typing" });
+    els.list.appendChild(w.firstChild);
+    scrollDown();
+  }
+  function togliPuntini() {
+    aspettoLily = false;
+    var t = els.list && els.list.querySelector('[data-k="typing"]');
+    if (t) t.remove();
   }
   function scrollDown() {
     if (!els.scroll) return;
@@ -623,6 +648,7 @@
       requestAnimationFrame(function () { requestAnimationFrame(function () { c.classList.remove("enter"); }); });
     }
     if (focus && els.ta) setTimeout(function () { els.ta.focus({ preventScroll: true }); }, 50);
+    leggiConfig();
     schedulePoll(0);
   }
   function closeChat() {
@@ -692,7 +718,7 @@
     autosize();
     els.send.disabled = true;
     var m = push({ kind: "vis", text: text, status: "sending" });
-    deliver(m);
+    leggiConfig().then(function () { deliver(m); });
   }
   function deliver(m) {
     var body = { visitorId: S.visitorId, text: m.text, page: location.href, email: S.email || undefined };
@@ -704,7 +730,14 @@
         starterContext = null;
         if (!S.pendingSince) S.pendingSince = Date.now();
         save();
-        schedulePoll(4000);
+        if (autoreply) {
+          aspettoLily = true;
+          S.aspettoLilyDa = Date.now();
+          setTimeout(mostraPuntini, 700);
+          schedulePoll(2000);
+        } else {
+          schedulePoll(4000);
+        }
       } else {
         m.status = "failed"; save(); renderMessages();
         if (r && r.__status === 429) botSay(T.tooMany, 300);
@@ -738,7 +771,8 @@
     // Nessuna risposta umana entro 2 minuti: chiediamo l'email, cosi' se chiude la
     // pagina la risposta non si perde. Una volta sola per conversazione.
     if (!S.pendingSince || S.askedEmail || S.email) return;
-    if (Date.now() - S.pendingSince < ANTI_FANTASMA_MS) return;
+    if (Date.now() - S.pendingSince < (autoreply ? ATTESA_LILY_MS : ANTI_FANTASMA_MS)) return;
+    togliPuntini();
     S.askedEmail = true;
     var m = { kind: "email-form", k: key(), t: Date.now() };
     S.msgs.push(m); save();
@@ -831,6 +865,7 @@
           if (sm.da === "operatore") {
             nuoviOperatore++;
             S.pendingSince = null;
+            togliPuntini();
             var m = { kind: "op", text: sm.testo, id: sm.id, t: sm.quando ? Date.parse(sm.quando) : Date.now() };
             m.k = key(); S.msgs.push(m);
             if (open && S.view === "chat") appendMessage(m);
@@ -848,7 +883,7 @@
         save();
       }
     }).catch(function () { /* rete assente: si riprova al giro dopo */ }).then(function () {
-      schedulePoll(open ? 4000 : 20000);
+      schedulePoll(aspettoLily ? 2000 : open ? 4000 : 20000);
     });
   }
   document.addEventListener("visibilitychange", function () { if (!document.hidden) schedulePoll(200); });

@@ -1719,13 +1719,16 @@ DELIVERABLE: mantieni il FORMATO/struttura che fa funzionare il contenuto (hook 
       const out = [];
       for (const c of convos) {
         const msgs = await getCsMessagesForConversation(c.id);
+        // "lily" = risposta di Lily gia' mandata al cliente in live chat; "ai" = bozza da approvare.
         const thread = msgs.map(m => ({
-          from: m.direction === "in" ? "customer" : (m.sender === "human" ? "you" : "ai"),
+          from: m.direction === "in" ? "customer" : (m.sender === "human" ? "you" : (m.reason === "chat:inviata" ? "lily" : "ai")),
           text: m.text,
           time: fmtClock(m.createdAt),
         }));
         const lastIn = [...msgs].reverse().find(m => m.direction === "in");
         const lastOut = [...msgs].reverse().find(m => m.direction === "out");
+        // Il suggerimento e' l'ultima BOZZA ancora valida: una risposta che Lily ha gia' mandato non va riproposta.
+        const lastDraft = lastOut && lastOut.sender === "ai" && lastOut.reason !== "chat:inviata" ? lastOut : undefined;
         out.push({
           id: String(c.id),
           name: c.customerName || c.customerHandle,
@@ -1737,7 +1740,7 @@ DELIVERABLE: mantieni il FORMATO/struttura che fa funzionare il contenuto (hook 
           unread: c.unread,
           starred: c.starred,
           flagReason: c.flagReason ?? undefined,
-          aiSuggestion: lastOut?.text ?? "",
+          aiSuggestion: lastDraft?.text ?? "",
           channelUrl: c.channelUrl ?? "",
           thread,
         });

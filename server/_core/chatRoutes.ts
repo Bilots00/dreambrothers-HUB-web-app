@@ -1,9 +1,15 @@
 import type { Express, NextFunction, Request, Response } from "express";
+import { EventEmitter } from "node:events";
 import {
   upsertCsConversation,
   insertCsMessage,
   getCsConversationByHandle,
   getCsMessagesForConversation,
+  getCsConversationById,
+  getPendingCsMessages,
+  getAllUserSettings,
+  conversationHasPending,
+  recordChatAutoReply,
 } from "../db";
 import { testoNotifica } from "../careClienti";
 import { avvisaSuTelegram } from "../shopifyChargebacks";
@@ -18,8 +24,15 @@ import {
   messaggiPerIlWidget,
   handleVisitatore,
   nomeVisitatore,
+  MOTIVO_INVIATA_CHAT,
+  eRispostaLilyInviata,
+  rispostaAutomaticaAccesa,
+  LILY_PRESENTE_MS,
+  testoAvvisoLily,
+  linkConversazione,
 } from "../liveChat";
 import { messaggioRicerca, messaggioArtFinder } from "../tracciaSito";
+import { statoOrdine, numeroOrdine } from "../ordiniPerLily";
 
 // Live chat del sito (client/public/chat-widget.js). Rotte PUBBLICHE: le chiama il
 // browser del cliente da dream-brothers.it, quindi niente segreto, ma CORS stretto,
@@ -28,6 +41,12 @@ import { messaggioRicerca, messaggioArtFinder } from "../tracciaSito";
 //   POST /api/chat/send      -> messaggio del visitatore: Inbox + notifica
 //   GET  /api/chat/messages  -> i messaggi di QUEL visitatore (polling del widget)
 //   POST /api/chat/contact   -> email per rispondere se chiude la pagina
+//   GET  /api/chat/config    -> il widget sa se Lily risponde da sola
+//
+// E per Lily sul VPS (care-chat, header x-care-secret):
+//   GET  /api/care/chat-queue    -> long-poll: le chat con messaggi in attesa
+//   POST /api/care/chat-reply    -> la risposta di Lily, MANDATA al cliente
+//   GET  /api/care/order-status  -> stato di un ordine senza dati personali
 const OWNER_USER_ID = 1;
 const CANALE = "chat";
 
@@ -41,6 +60,73 @@ const limiteRicerche = new LimiteMessaggi(30, 10 * 60_000);
 const limiteQuiz = new LimiteMessaggi(5, 10 * 60_000);
 
 const sviluppo = process.env.NODE_ENV === "development";
+
+/* ---------------- Lily in live chat ---------------- */
+
+// Ultima volta che il servizio di Lily sul VPS ha chiesto la coda.
+let lilyUltimoContatto = 0;
+// Conversazioni gia' passate a Lily e non ancora risposte: niente doppioni.
+const prese = new Map<number, number>();
+const PRESA_MS = 120_000;
+// Sveglia il long-poll appena entra un messaggio, invece di aspettare il giro dopo.
+const campanello = new EventEmitter();
+campanello.setMaxListeners(50);
+// Se Lily non risponde entro questo tempo, parte l'avviso normale ad Andrea.
+const RETE_DI_SICUREZZA_MS = 75_000;
+
+async function rispostaAutomaticaOra(): Promise<{ accesa: boolean; lilyPresente: boolean }> {
+  const impostazioni = await getAllUserSettings(OWNER_USER_ID).catch(() => ({} as Record<string, string>));
+  return {
+    accesa: rispostaAutomaticaAccesa(impostazioni as Record<string, string | undefined>),
+    lilyPresente: Date.now() - lilyUltimoContatto < LILY_PRESENTE_MS,
+  };
+}
+
+function segretoOk(req: Request, res: Response): boolean {
+  const atteso = process.env.CARE_WEBHOOK_SECRET;
+  if (!atteso) {
+    res.status(503).json({ error: "CARE_WEBHOOK_SECRET non configurato" });
+    return false;
+  }
+  if (req.headers["x-care-secret"] !== atteso) {
+    res.status(401).json({ error: "Unauthorized" });
+    return false;
+  }
+  return true;
+}
+
+type ChatInAttesa = {
+  conversationId: number;
+  nome: string;
+  pagina: string | null;
+  messaggi: { da: "cliente" | "lily" | "andrea"; testo: string; quando: string | null }[];
+};
+
+/** Le chat con messaggi del cliente ancora senza risposta, non gia' prese da Lily. */
+async function chatInAttesa(): Promise<ChatInAttesa[]> {
+  const adesso = Date.now();
+  for (const [id, t] of Array.from(prese.entries())) if (adesso - t > PRESA_MS) prese.delete(id);
+  const pendenti = (await getPendingCsMessages(200)).filter((m) => m.channel === CANALE);
+  const ids = Array.from(new Set(pendenti.map((m) => m.conversationId))).filter((id) => !prese.has(id));
+  const out: ChatInAttesa[] = [];
+  for (const id of ids.slice(0, 5)) {
+    const convo = await getCsConversationById(id);
+    if (!convo) continue;
+    const righe = await getCsMessagesForConversation(id);
+    const messaggi = righe
+      .filter((m) => m.direction === "in" || m.sender === "human" || eRispostaLilyInviata(m))
+      // Il messaggio tecnico "Email per la risposta" lo vede Andrea, Lily no.
+      .filter((m) => !(m.direction === "in" && m.text.startsWith("📧 Email per la risposta:")))
+      .slice(-20)
+      .map((m) => ({
+        da: (m.direction === "in" ? "cliente" : m.sender === "human" ? "andrea" : "lily") as "cliente" | "lily" | "andrea",
+        testo: m.text,
+        quando: m.createdAt ? new Date(m.createdAt).toISOString() : null,
+      }));
+    out.push({ conversationId: id, nome: convo.customerName || convo.customerHandle, pagina: convo.channelUrl ?? null, messaggi });
+  }
+  return out;
+}
 
 /**
  * Ricerche e quiz vanno sul bot "del sito" se su Railway ci sono
@@ -195,13 +281,121 @@ export function registerChatRoutes(app: Express) {
         status: "new",
       });
 
-      // In chat c'e' sempre una persona: si notifica sempre (vedi CANALI_UMANI).
-      void notifica({ conversationId, nome, handle: mail ?? handle, testo, pagina });
+      // In chat c'e' sempre una persona. Se Lily risponde da sola l'avviso parte
+      // DOPO, con la sua risposta (vedi /api/care/chat-reply); se entro 75 secondi
+      // non ha risposto, o se e' spenta, parte subito l'avviso normale.
+      const { accesa, lilyPresente } = await rispostaAutomaticaOra();
+      if (accesa && lilyPresente) {
+        campanello.emit("nuovo");
+        setTimeout(() => {
+          conversationHasPending(conversationId)
+            .then((ancora) => { if (ancora) void notifica({ conversationId, nome, handle: mail ?? handle, testo, pagina }); })
+            .catch(() => void notifica({ conversationId, nome, handle: mail ?? handle, testo, pagina }));
+        }, RETE_DI_SICUREZZA_MS).unref?.();
+      } else {
+        void notifica({ conversationId, nome, handle: mail ?? handle, testo, pagina });
+      }
 
       res.json({ success: true, messageId });
     } catch (err) {
       console.warn("[chat/send] error:", err);
       res.status(500).json({ error: "invio non riuscito" });
+    }
+  });
+
+  app.get("/api/chat/config", async (_req: Request, res: Response) => {
+    const { accesa, lilyPresente } = await rispostaAutomaticaOra();
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ success: true, autoreply: accesa && lilyPresente });
+  });
+
+  // Lily (VPS) -> long-poll: risponde appena c'e' una chat da gestire, o dopo ~25s a vuoto.
+  app.get("/api/care/chat-queue", async (req: Request, res: Response) => {
+    if (!segretoOk(req, res)) return;
+    lilyUltimoContatto = Date.now();
+    try {
+      const { accesa } = await rispostaAutomaticaOra();
+      if (!accesa) {
+        res.json({ success: true, risparmio: true, chat: [] });
+        return;
+      }
+      let chat = await chatInAttesa();
+      if (!chat.length) {
+        const attesaMs = Math.min(Math.max(parseInt(String(req.query.wait ?? "25"), 10) || 25, 1), 25) * 1000;
+        await new Promise<void>((fine) => {
+          const t = setTimeout(fine, attesaMs);
+          campanello.once("nuovo", () => { clearTimeout(t); setTimeout(fine, 300); });
+          req.on("close", () => { clearTimeout(t); fine(); });
+        });
+        lilyUltimoContatto = Date.now();
+        chat = await chatInAttesa();
+      }
+      for (const c of chat) prese.set(c.conversationId, Date.now());
+      res.json({ success: true, risparmio: false, chat });
+    } catch (err) {
+      console.warn("[care/chat-queue] error:", err);
+      res.status(500).json({ error: "coda non disponibile" });
+    }
+  });
+
+  // Lily (VPS) -> la risposta, gia' mandata al cliente (il widget la vede al prossimo polling).
+  app.post("/api/care/chat-reply", async (req: Request, res: Response) => {
+    if (!segretoOk(req, res)) return;
+    try {
+      const { conversationId, text, needsHuman, reason } = (req.body ?? {}) as Record<string, unknown>;
+      const id = Number(conversationId);
+      const testo = pulisciTesto(text);
+      if (!id || !testo) {
+        res.status(400).json({ error: "conversationId e text richiesti" });
+        return;
+      }
+      const convo = await getCsConversationById(id);
+      if (!convo || convo.channel !== CANALE) {
+        res.status(404).json({ error: "conversazione chat non trovata" });
+        return;
+      }
+      const prima = await getCsMessagesForConversation(id);
+      const domande = prima.filter((m) => m.direction === "in" && m.status === "new").map((m) => m.text);
+      const serveAndrea = needsHuman === true || String(needsHuman).toLowerCase() === "true";
+      const messageId = await recordChatAutoReply({
+        conversationId: id, text: testo, motivoInviata: MOTIVO_INVIATA_CHAT, serveAndrea, motivo: campoCorto(reason, 300),
+      });
+      prese.delete(id);
+      const nome = convo.customerName || convo.customerHandle;
+      avvisaSuTelegram(testoAvvisoLily({
+        nome,
+        domanda: domande.join("\n") || "(messaggio precedente)",
+        risposta: testo,
+        link: linkConversazione(id),
+        serveAndrea,
+        motivo: campoCorto(reason, 300),
+      })).catch((err) => console.warn("[care/chat-reply] avviso non partito:", err));
+      void avvisaSulTelefono({
+        titolo: serveAndrea ? `⚠️ Live chat: serve te (${nome})` : `🤖 Lily ha risposto a ${nome}`,
+        testo: testo.replace(/\s+/g, " ").trim(),
+        url: `/care?c=${id}`,
+        tag: `care-${id}`,
+      });
+      res.json({ success: true, messageId });
+    } catch (err) {
+      console.warn("[care/chat-reply] error:", err);
+      res.status(500).json({ error: "risposta non salvata" });
+    }
+  });
+
+  // Lily (VPS) -> stato di un ordine citato in chat, senza dati personali.
+  app.get("/api/care/order-status", async (req: Request, res: Response) => {
+    if (!segretoOk(req, res)) return;
+    const numero = numeroOrdine(req.query.number);
+    if (!numero) {
+      res.status(400).json({ error: "numero d'ordine non valido" });
+      return;
+    }
+    try {
+      res.json({ success: true, riassunto: await statoOrdine(numero) });
+    } catch (err) {
+      console.warn("[care/order-status] error:", err);
+      res.json({ success: true, riassunto: `Ordine #${numero}: non riesco a controllarlo ora.` });
     }
   });
 

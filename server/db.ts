@@ -425,6 +425,33 @@ export async function recordCsReply(params: {
   return messageId;
 }
 
+/**
+ * Risposta di Lily GIA' MANDATA al cliente in live chat (non una bozza): chiude i
+ * messaggi in attesa e salva la risposta con la marca `motivoInviata`, che il widget
+ * mostra al cliente. Se Lily chiede aiuto (serveAndrea) la conversazione va in
+ * "Da rivedere" con il motivo.
+ */
+export async function recordChatAutoReply(params: {
+  conversationId: number; text: string; motivoInviata: string; serveAndrea?: boolean; motivo?: string | null;
+}): Promise<number> {
+  const db = await getDb();
+  if (!db) throw new Error("DB not available");
+  const { conversationId, text, motivoInviata, serveAndrea, motivo } = params;
+  await db.update(csMessages).set({ status: "handled", handledBy: "claude", handledAt: new Date() })
+    .where(and(eq(csMessages.conversationId, conversationId), eq(csMessages.direction, "in"), eq(csMessages.status, "new")));
+  const r = await db.insert(csMessages).values({
+    conversationId, direction: "out", sender: "ai", text, status: "handled", handledBy: "claude",
+    needsHuman: serveAndrea ?? false, reason: motivoInviata,
+  });
+  await db.update(csConversations).set({
+    status: serveAndrea ? "needs_human" : "ai_handled",
+    flagReason: serveAndrea ? (motivo ?? "Lily chiede il tuo aiuto") : null,
+    unread: true,
+    lastMessageAt: new Date(),
+  }).where(eq(csConversations.id, conversationId));
+  return Number((r as unknown as { insertId: number }[])[0].insertId);
+}
+
 export async function deleteCsConversation(id: number): Promise<void> {
   const db = await getDb();
   if (!db) return;

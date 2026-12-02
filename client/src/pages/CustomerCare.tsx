@@ -1,4 +1,4 @@
-import { useState, type ElementType } from "react";
+import { useEffect, useState, type ElementType } from "react";
 import { useLocation } from "wouter";
 import {
   Search, Star, Send, ExternalLink, Archive, EyeOff, AlertTriangle, Bot,
@@ -14,7 +14,7 @@ import { PhoneNotifications } from "@/components/PhoneNotifications";
 type Channel = "ig_dm" | "ig_comment" | "facebook" | "email" | "whatsapp" | "chat";
 type Status = "ai_handled" | "needs_human" | "open" | "archived";
 
-interface Msg { from: "customer" | "you" | "ai"; text: string; time: string }
+interface Msg { from: "customer" | "you" | "ai" | "lily"; text: string; time: string }
 interface Conversation {
   id: string; name: string; handle: string; channel: Channel; status: Status;
   preview: string; date: string; unread: boolean; starred: boolean;
@@ -68,6 +68,14 @@ export default function CustomerCare() {
   const settingsQuery = trpc.settings.getAll.useQuery(undefined, { refetchOnWindowFocus: false });
   const setSetting = trpc.settings.set.useMutation({ onSuccess: () => utils.settings.getAll.invalidate() });
   const s = settingsQuery.data ?? {};
+  // Live chat: Lily risponde da sola, salvo "modalita' risparmio" (cs_chat_risparmio = "true").
+  const risparmio = s.cs_chat_risparmio === "true";
+
+  // Il link dell'avviso Telegram (/care?c=123) apre direttamente quella conversazione.
+  useEffect(() => {
+    const c = new URLSearchParams(window.location.search).get("c");
+    if (c && /^\d+$/.test(c)) { setFolder("all"); setSelectedId(c); }
+  }, []);
   // Per-channel autopilot + delay, with fallback to the global default keys.
   const autoOf = (g: string) => (s[`cs_autopilot_${g}`] ?? s.cs_autopilot) === "true";
   const delayOf = (g: string) => Number(s[`cs_delay_seconds_${g}`] ?? s.cs_delay_seconds ?? 90) || 90;
@@ -121,6 +129,22 @@ export default function CustomerCare() {
           </div>
           <div className="ml-auto flex items-center gap-2 flex-wrap justify-end">
           <PhoneNotifications />
+          <button
+            onClick={() => setSetting.mutate({ key: "cs_chat_risparmio", value: String(!risparmio) })}
+            disabled={setSetting.isPending}
+            title={risparmio
+              ? "Modalità risparmio ACCESA: in live chat Lily non risponde da sola (risparmi i token del piano Claude). Il cliente lascia l'email e rispondi tu."
+              : "Lily risponde da sola in live chat in pochi secondi e ti manda su Telegram cosa ha scritto. Accendi la modalità risparmio quando i token servono altrove."}
+            className="flex items-center gap-2 text-xs px-3 py-2 rounded-xl transition-colors"
+            style={{
+              background: risparmio ? "oklch(0.75 0.15 70 / 0.12)" : "oklch(0.62 0.19 250 / 0.14)",
+              border: risparmio ? "1px solid oklch(0.75 0.15 70 / 0.35)" : "1px solid oklch(0.62 0.19 250 / 0.35)",
+              color: risparmio ? "oklch(0.8 0.14 70)" : "oklch(0.75 0.14 250)",
+            }}
+          >
+            <MessagesSquare className="w-3.5 h-3.5" />
+            <span>Live chat: <b>{risparmio ? "modalità risparmio (rispondi tu)" : "Lily risponde da sola"}</b></span>
+          </button>
           <button
             onClick={() => setShowAuto((v) => !v)}
             title="Imposta, per ogni canale, se l'AI risponde da sola e quanti secondi aspetta prima di rispondere."
@@ -271,15 +295,17 @@ export default function CustomerCare() {
             {selected.thread.map((m, i) => {
               const isDraft = m.from === "ai";   // AI suggestion, NOT yet sent to the customer
               const isSent = m.from === "you";   // actually delivered (you pressed "Invia risposta")
+              const isLily = m.from === "lily";  // Lily ha gia' risposto da sola in live chat
               return (
               <div key={i} className={`flex ${m.from === "customer" ? "" : "flex-row-reverse"}`}>
                 <div className="max-w-[75%]">
                   <div className="rounded-2xl px-4 py-2.5 text-sm whitespace-pre-wrap" style={{
-                    background: m.from === "customer" ? "oklch(0.16 0.015 260)" : isDraft ? "oklch(0.2 0.04 75 / 0.18)" : "oklch(0.6 0.18 145 / 0.14)",
+                    background: m.from === "customer" ? "oklch(0.16 0.015 260)" : isDraft ? "oklch(0.2 0.04 75 / 0.18)" : isLily ? "oklch(0.62 0.19 250 / 0.14)" : "oklch(0.6 0.18 145 / 0.14)",
                     border: isDraft ? "1px dashed oklch(0.75 0.14 70 / 0.6)" : "1px solid oklch(0.22 0.015 260)",
                   }}>{m.text}</div>
                   <div className="text-[10px] mt-1 px-1 flex items-center gap-1" style={{ justifyContent: m.from === "customer" ? "flex-start" : "flex-end" }}>
                     {isDraft && (<span className="flex items-center gap-1" style={{ color: "oklch(0.78 0.14 70)" }}><Clock className="w-2.5 h-2.5" /> Bozza AI · non inviata · {m.time}</span>)}
+                    {isLily && (<span className="flex items-center gap-1" style={{ color: "oklch(0.75 0.14 250)" }}><Bot className="w-2.5 h-2.5" /> Lily · inviata in live chat · {m.time}</span>)}
                     {isSent && (<span className="flex items-center gap-1" style={{ color: "oklch(0.72 0.16 145)" }}>{m.time} · Inviata <CheckCheck className="w-3 h-3" /></span>)}
                     {m.from === "customer" && (<span className="text-muted-foreground">{m.time}</span>)}
                   </div>

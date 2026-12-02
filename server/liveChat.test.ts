@@ -178,3 +178,39 @@ describe("classificatore e notifica per la live chat", () => {
     expect(v.cliente).toBe(false);
   });
 });
+
+describe("Lily risponde da sola in live chat", () => {
+  it("il cliente vede le risposte che Lily ha MANDATO, mai le bozze", async () => {
+    const { MOTIVO_INVIATA_CHAT } = await import("./liveChat");
+    const righe: MessaggioDb[] = [
+      { id: 10, direction: "in", sender: "customer", text: "Dov'e' il mio quadro?", createdAt: null },
+      { id: 11, direction: "out", sender: "ai", text: "Risposta di Lily gia' inviata", createdAt: null, reason: MOTIVO_INVIATA_CHAT },
+      { id: 12, direction: "out", sender: "ai", text: "[BOZZA DA RIVEDERE, NON INVIATA] rimborso?", createdAt: null, reason: "rimborso da decidere" },
+      { id: 13, direction: "out", sender: "ai", text: "bozza email senza marca", createdAt: null },
+    ];
+    const m = messaggiPerIlWidget(righe);
+    expect(m.map((x) => x.id)).toEqual([10, 11]);
+    expect(m[1].da).toBe("operatore");
+  });
+
+  it("la risposta automatica e' accesa di default e si spegne solo con la modalita' risparmio", async () => {
+    const { rispostaAutomaticaAccesa } = await import("./liveChat");
+    expect(rispostaAutomaticaAccesa({})).toBe(true);
+    expect(rispostaAutomaticaAccesa({ cs_chat_risparmio: "false" })).toBe(true);
+    expect(rispostaAutomaticaAccesa({ cs_chat_risparmio: "true" })).toBe(false);
+  });
+
+  it("l'avviso Telegram ha domanda, risposta e link alla conversazione", async () => {
+    const { testoAvvisoLily, linkConversazione } = await import("./liveChat");
+    const link = linkConversazione(42);
+    expect(link).toBe("https://meta-ai-media-buyer-production.up.railway.app/care?c=42");
+    const t = testoAvvisoLily({ nome: "Visitatore chat ab12cd", domanda: "Ordine #1264 <b>?</b>", risposta: "E' in viaggio!", link });
+    expect(t).toContain("Lily ha risposto");
+    expect(t).toContain("Ordine #1264 &lt;b&gt;?&lt;/b&gt;");
+    expect(t).toContain("E' in viaggio!");
+    expect(t).toContain('href="https://meta-ai-media-buyer-production.up.railway.app/care?c=42"');
+    const urgente = testoAvvisoLily({ nome: "x", domanda: "voglio il rimborso", risposta: "Ho passato la richiesta", link, serveAndrea: true, motivo: "rimborso" });
+    expect(urgente).toContain("serve te");
+    expect(urgente).toContain("rimborso");
+  });
+});
