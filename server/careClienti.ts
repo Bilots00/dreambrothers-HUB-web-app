@@ -207,6 +207,13 @@ export function classifica(m: MessaggioInCare): Verdetto {
     return { cliente: true, motivo: "modulo contatti del negozio" };
   }
 
+  // Tidio (la live chat del sito) avvisa via email quando un visitatore scrive e
+  // nessuno risponde: quelle mail arrivano da un mittente automatico e hanno il link
+  // di disiscrizione, ma dentro c'e' un cliente che aspetta in chat. Passano sempre.
+  if (/tidio/i.test(dominio(handle)) || /tidio/i.test(handle)) {
+    return { cliente: true, motivo: "messaggio dalla live chat Tidio" };
+  }
+
   if (!handle) {
     return { cliente: true, motivo: "mittente sconosciuto, nel dubbio si avvisa" };
   }

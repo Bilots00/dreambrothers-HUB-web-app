@@ -204,3 +204,10 @@ describe("marketing dei brand non suona (Adobe Stock 30/11)", () => {
     expect(classifica({ channel: "email", handle: "anna@studio-anna.it", testo: "vorrei un quadro personalizzato" }).cliente).toBe(true);
   });
 });
+
+describe("live chat Tidio", () => {
+  it("le notifiche email di Tidio passano anche se automatiche", () => {
+    expect(classifica({ channel: "email", handle: "notifications@tidio.co", testo: "New message from visitor. Unsubscribe" }).cliente).toBe(true);
+    expect(classifica({ channel: "email", handle: "noreply@tidiomail.com", testo: "Hai un nuovo messaggio" }).cliente).toBe(true);
+  });
+});
