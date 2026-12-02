@@ -49,12 +49,16 @@
     mobileLauncher: ds.mobileLauncher || "auto",
     offsetRight: parseInt(ds.offsetRight || "24", 10),
     offsetBottom: parseInt(ds.offsetBottom || "52", 10),
+    // Modalita' scelta dall'editor del tema: "ai" (Lily risponde in pochi secondi e si
+    // presenta come assistente virtuale) o "human" (ritmo di una persona; Lily non lo
+    // ripete nei messaggi, ma l'avviso fisso qui sotto resta: AI Act art. 50).
+    mode: ds.mode === "human" ? "human" : "ai",
   };
   // Senza risposta umana: dopo 2 minuti si chiede l'email (modalita' risparmio).
   var ANTI_FANTASMA_MS = 2 * 60 * 1000;
   // Con Lily accesa la risposta arriva in pochi secondi: se dopo 1 minuto non c'e',
   // qualcosa non va e si chiede l'email lo stesso.
-  var ATTESA_LILY_MS = 60 * 1000;
+  var ATTESA_LILY_MS = (CFG.mode === "human" ? 3 : 1) * 60 * 1000;
   var autoreply = false;   // dal server: Lily risponde da sola?
   var aspettoLily = false; // puntini "sta scrivendo" mentre Lily prepara la risposta
   var STORE_KEY = "db-live-chat-v1";
@@ -72,6 +76,7 @@
       navHome: "Pagina iniziale",
       navChat: "Chat",
       opMsg: "Ciao 👋 Se hai bisogno di assistenza, sono sempre qui.",
+      aiNote: "Chat assistita dall'intelligenza artificiale · il team legge ogni conversazione",
       placeholder: "Inserisci il tuo messaggio...",
       back: "Torna indietro",
       options: "Apri le opzioni",
@@ -107,6 +112,7 @@
       navHome: "Home",
       navChat: "Chat",
       opMsg: "Hi 👋 If you need any help, I'm always here.",
+      aiNote: "AI-assisted chat · our team reads every conversation",
       placeholder: "Enter your message...",
       back: "Go back",
       options: "Open options",
@@ -392,6 +398,7 @@
     ".input-group{position:relative;z-index:3;background:#fff;padding:0 20px 16px;flex:0 0 auto;}",
     ".input-group hr{border:0;border-bottom:1px solid #dbdfe6;height:0;}",
     ".irow{display:flex;align-items:center;gap:12px;}",
+    ".ainote{margin:6px 0 0;font-size:11px;line-height:1.35;color:#647491;text-align:center;}",
     "textarea{flex:1 1 auto;border:0;resize:none;font:inherit;font-size:14px;line-height:20px;padding:16px 0;height:52px;max-height:132px;overflow:hidden auto;background:#fff;color:#080f1a;outline:none;white-space:pre-wrap;scrollbar-width:none;}",
     "textarea::placeholder{color:#647491;opacity:1;}",
     ".sendbtn{position:relative;width:24px;height:24px;flex:0 0 24px;display:flex;align-items:center;justify-content:center;color:rgba(100,116,145,.5);--focus-offset:2px;}",
@@ -484,6 +491,7 @@
           '<button type="button" class="sendbtn" disabled aria-label="' + esc(T.send) + '">' + I.send +
             '<span class="tooltip">' + esc(T.send) + '<span class="sc">' + esc(T.shortcut) + " " + I.enter + "</span></span></button></div>" +
         '<div class="ficons"><button type="button" class="ib emojibtn" aria-label="' + esc(T.emoji) + '">' + I.emoji + "</button></div>" +
+        (CFG.mode === "human" ? '<p class="ainote">' + esc(T.aiNote) + "</p>" : "") +
       "</div>" +
     "</div>";
   }
@@ -730,7 +738,7 @@
     leggiConfig().then(function () { deliver(m); });
   }
   function deliver(m) {
-    var body = { visitorId: S.visitorId, text: m.text, page: location.href, email: S.email || undefined, name: nomeCliente() || undefined };
+    var body = { visitorId: S.visitorId, text: m.text, page: location.href, email: S.email || undefined, name: nomeCliente() || undefined, mode: CFG.mode };
     if (starterContext && !hasConversation()) body.text = starterContext + "\n" + m.text;
     api("/api/chat/send", body).then(function (r) {
       if (r && r.success) {
@@ -742,7 +750,8 @@
         if (autoreply) {
           aspettoLily = true;
           S.aspettoLilyDa = Date.now();
-          setTimeout(mostraPuntini, 700);
+          // Ritmo umano: i puntini partono dopo, come chi legge prima di scrivere.
+          setTimeout(mostraPuntini, CFG.mode === "human" ? 9000 : 700);
           schedulePoll(2000);
         } else {
           schedulePoll(4000);

@@ -71,12 +71,27 @@ const sviluppo = process.env.NODE_ENV === "development";
 let lilyUltimoContatto = 0;
 // Conversazioni gia' passate a Lily e non ancora risposte: niente doppioni.
 const prese = new Map<number, number>();
-const PRESA_MS = 120_000;
+// Col "ritmo umano" Lily puo' metterci fino a ~2 minuti: la presa deve durare di piu'.
+const PRESA_MS = 240_000;
 // Sveglia il long-poll appena entra un messaggio, invece di aspettare il giro dopo.
 const campanello = new EventEmitter();
 campanello.setMaxListeners(50);
 // Se Lily non risponde entro questo tempo, parte l'avviso normale ad Andrea.
 const RETE_DI_SICUREZZA_MS = 75_000;
+const RETE_DI_SICUREZZA_UMANA_MS = 180_000;
+
+/**
+ * Modalita' della chat scelta nell'editor del tema (il widget la manda con ogni
+ * messaggio): "ai" risponde in pochi secondi e si presenta come assistente
+ * virtuale; "human" ha il ritmo di una persona e l'avviso AI sta fisso nel widget.
+ * In memoria: dopo un riavvio vale l'ultima vista, o "ai".
+ */
+type ModoChat = "ai" | "human";
+const modoPerChat = new Map<number, ModoChat>();
+let ultimoModo: ModoChat = "ai";
+function modoDi(v: unknown): ModoChat {
+  return v === "human" ? "human" : "ai";
+}
 
 async function rispostaAutomaticaOra(): Promise<{ accesa: boolean; lilyPresente: boolean }> {
   const impostazioni = await getAllUserSettings(OWNER_USER_ID).catch(() => ({} as Record<string, string>));
@@ -103,6 +118,7 @@ type ChatInAttesa = {
   conversationId: number;
   /** Il nome vero del cliente, o null: allora Lily lo chiede (una volta sola). */
   nome: string | null;
+  modo: ModoChat;
   pagina: string | null;
   messaggi: { da: "cliente" | "lily" | "andrea"; testo: string; quando: string | null }[];
 };
@@ -128,7 +144,7 @@ async function chatInAttesa(): Promise<ChatInAttesa[]> {
         testo: m.text,
         quando: m.createdAt ? new Date(m.createdAt).toISOString() : null,
       }));
-    out.push({ conversationId: id, nome: nomeNoto(convo.customerName), pagina: convo.channelUrl ?? null, messaggi });
+    out.push({ conversationId: id, nome: nomeNoto(convo.customerName), modo: modoPerChat.get(id) ?? ultimoModo, pagina: convo.channelUrl ?? null, messaggi });
   }
   return out;
 }
@@ -253,7 +269,7 @@ export function registerChatRoutes(app: Express) {
 
   app.post("/api/chat/send", async (req: Request, res: Response) => {
     try {
-      const { visitorId, text, name, email, page } = (req.body ?? {}) as Record<string, unknown>;
+      const { visitorId, text, name, email, page, mode } = (req.body ?? {}) as Record<string, unknown>;
       if (!visitorIdValido(visitorId)) {
         res.status(400).json({ error: "visitorId non valido" });
         return;
@@ -288,6 +304,10 @@ export function registerChatRoutes(app: Express) {
         text: testo,
         status: "new",
       });
+      const modo = modoDi(mode);
+      modoPerChat.set(conversationId, modo);
+      ultimoModo = modo;
+      if (modoPerChat.size > 2000) modoPerChat.clear();
 
       // In chat c'e' sempre una persona. Se Lily risponde da sola l'avviso parte
       // DOPO, con la sua risposta (vedi /api/care/chat-reply); se entro 75 secondi
@@ -299,7 +319,7 @@ export function registerChatRoutes(app: Express) {
           conversationHasPending(conversationId)
             .then((ancora) => { if (ancora) void notifica({ conversationId, nome, handle: mail ?? nome, testo, pagina }); })
             .catch(() => void notifica({ conversationId, nome, handle: mail ?? nome, testo, pagina }));
-        }, RETE_DI_SICUREZZA_MS).unref?.();
+        }, modo === "human" ? RETE_DI_SICUREZZA_UMANA_MS : RETE_DI_SICUREZZA_MS).unref?.();
       } else {
         void notifica({ conversationId, nome, handle: mail ?? nome, testo, pagina });
       }
