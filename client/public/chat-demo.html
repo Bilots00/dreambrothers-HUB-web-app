@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Live chat Dream Brothers — pagina di prova</title>
+  <style>
+    body { margin: 0; font-family: Poppins, system-ui, sans-serif; color: #111; background: #fff; }
+    .hero { background: #0f1b3d linear-gradient(180deg, #0b1533, #1b2c5c); color: #fff; text-align: center; padding: 90px 20px 120px; }
+    .hero h1 { margin: 0 0 12px; font-size: 32px; }
+    .hero p { margin: 0 0 28px; opacity: .85; }
+    .btn { display: inline-block; background: #e34851; color: #fff; border: 0; border-radius: 999px; padding: 14px 28px; font-size: 16px; font-weight: 700; cursor: pointer; }
+    main { max-width: 760px; margin: 40px auto; padding: 0 20px; line-height: 1.6; }
+    code { background: #f2f4f7; padding: 2px 6px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <section class="hero">
+    <h1>Benvenuto nel Servizio Clienti</h1>
+    <p>Pagina di prova del widget live chat (non indicizzata).</p>
+    <!-- Stesso id del pulsante del tema: il widget lo aggancia da solo. -->
+    <button class="btn" id="open-chat" type="button">Avvia la live chat</button>
+  </section>
+  <main>
+    <p>Il widget si carica con <code>&lt;script src="/chat-widget.js" defer&gt;&lt;/script&gt;</code>.
+      I messaggi scritti qui finiscono nella Inbox di DB Hub (<code>/care</code>, cartella "Live chat").</p>
+    <p>Lingua: aggiungi <code>?lang=en</code> all'indirizzo per la versione inglese.</p>
+  </main>
+  <script>
+    (function () {
+      var lang = new URLSearchParams(location.search).get("lang");
+      var s = document.createElement("script");
+      s.src = "/chat-widget.js";
+      s.defer = true;
+      if (lang) s.setAttribute("data-lang", lang);
+      document.body.appendChild(s);
+    })();
+  </script>
+</body>
+</html>

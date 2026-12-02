@@ -2,7 +2,7 @@ import { useState, type ElementType } from "react";
 import { useLocation } from "wouter";
 import {
   Search, Star, Send, ExternalLink, Archive, EyeOff, AlertTriangle, Bot,
-  Instagram, Facebook, Mail, MessageCircle, MessageSquare, Inbox, CheckCheck, Bell, Clock,
+  Instagram, Facebook, Mail, MessageCircle, MessageSquare, MessagesSquare, Inbox, CheckCheck, Bell, Clock,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -11,7 +11,7 @@ import { toast } from "sonner";
 import { PhoneNotifications } from "@/components/PhoneNotifications";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
-type Channel = "ig_dm" | "ig_comment" | "facebook" | "email" | "whatsapp";
+type Channel = "ig_dm" | "ig_comment" | "facebook" | "email" | "whatsapp" | "chat";
 type Status = "ai_handled" | "needs_human" | "open" | "archived";
 
 interface Msg { from: "customer" | "you" | "ai"; text: string; time: string }
@@ -27,7 +27,10 @@ const CHANNELS: Record<Channel, { label: string; icon: ElementType; color: strin
   facebook:   { label: "Facebook",     icon: Facebook,      color: "oklch(0.5 0.18 265)" },
   email:      { label: "Email",        icon: Mail,          color: "oklch(0.72 0.18 60)" },
   whatsapp:   { label: "WhatsApp",     icon: MessageCircle, color: "oklch(0.6 0.18 145)" },
+  chat:       { label: "Live chat",    icon: MessagesSquare, color: "oklch(0.62 0.19 250)" },
 };
+// Un canale nuovo che questa pagina non conosce ancora non deve far crollare la Inbox.
+const channelOf = (c: string) => CHANNELS[c as Channel] ?? { label: c, icon: MessageSquare, color: "oklch(0.6 0.02 260)" };
 
 // The 4 channel groups for which AI autopilot + reply-delay can be set separately.
 // Instagram covers both IG DM and IG comments.
@@ -86,6 +89,7 @@ export default function CustomerCare() {
     { id: "starred", label: "Speciali", icon: Star, count: counts.starred },
     { id: "ig_dm", label: "Instagram DM", icon: Instagram },
     { id: "ig_comment", label: "Commenti IG", icon: MessageSquare },
+    { id: "chat", label: "Live chat", icon: MessagesSquare, accent: "oklch(0.62 0.19 250)" },
     { id: "whatsapp", label: "WhatsApp", icon: MessageCircle },
     { id: "email", label: "Email", icon: Mail },
     { id: "facebook", label: "Facebook", icon: Facebook },
@@ -113,7 +117,7 @@ export default function CustomerCare() {
           </div>
           <div>
             <h1 className="text-lg font-bold">Customer Care</h1>
-            <p className="text-xs text-muted-foreground">Tutte le conversazioni clienti (DM, commenti, email, WhatsApp) in un unico posto</p>
+            <p className="text-xs text-muted-foreground">Tutte le conversazioni clienti (live chat del sito, DM, commenti, email, WhatsApp) in un unico posto</p>
           </div>
           <div className="ml-auto flex items-center gap-2 flex-wrap justify-end">
           <PhoneNotifications />
@@ -202,7 +206,7 @@ export default function CustomerCare() {
           <div className="flex-1 overflow-y-auto">
             {list.length === 0 && <div className="p-6 text-center text-sm text-muted-foreground">Nessun messaggio qui ✨</div>}
             {list.map((c) => {
-              const ch = CHANNELS[c.channel]; const ChIcon = ch.icon; const active = c.id === selected?.id;
+              const ch = channelOf(c.channel); const ChIcon = ch.icon; const active = c.id === selected?.id;
               return (
                 <button key={c.id} onClick={() => { setSelectedId(c.id); setReply(""); if (c.unread) markReadM.mutate({ conversationId: Number(c.id) }); }}
                   className="w-full text-left p-3 flex gap-3 transition-colors"
@@ -244,7 +248,7 @@ export default function CustomerCare() {
             <div className="w-10 h-10 rounded-full flex items-center justify-center font-semibold text-white" style={{ background: "oklch(0.22 0.02 265)" }}>{selected.name.charAt(0).toUpperCase()}</div>
             <div className="min-w-0">
               <div className="font-semibold text-sm truncate">{selected.name}</div>
-              <div className="text-xs text-muted-foreground flex items-center gap-1.5">{(() => { const I = CHANNELS[selected.channel].icon; return <I className="w-3 h-3" style={{ color: CHANNELS[selected.channel].color }} />; })()}{CHANNELS[selected.channel].label} · {selected.handle}</div>
+              <div className="text-xs text-muted-foreground flex items-center gap-1.5">{(() => { const I = channelOf(selected.channel).icon; return <I className="w-3 h-3" style={{ color: channelOf(selected.channel).color }} />; })()}{channelOf(selected.channel).label} · {selected.handle}</div>
             </div>
             <a href={selected.channelUrl} target="_blank" rel="noreferrer" className="ml-auto text-xs flex items-center gap-1.5 px-3 py-2 rounded-xl transition-colors" style={{ background: "oklch(0.16 0.015 260)", color: "oklch(0.7 0.15 265)" }}>
               Rispondi nel canale <ExternalLink className="w-3.5 h-3.5" />

@@ -1751,7 +1751,11 @@ DELIVERABLE: mantieni il FORMATO/struttura che fa funzionare il contenuto (hook 
     })).mutation(async ({ input }) => {
       const convo = await getCsConversationById(input.conversationId);
       let sent = false;
-      if (convo) {
+      if (convo?.channel === "chat") {
+        // Live chat del sito: nessun webhook. La risposta salvata qui sotto (sender
+        // "human") e' quella che il widget mostra al cliente al prossimo polling.
+        sent = true;
+      } else if (convo) {
         const sendUrl = process.env.CS_SEND_URL || "https://primary-production-19a9c.up.railway.app/webhook/cs-send-db";
         try {
           const r = await fetch(sendUrl, {

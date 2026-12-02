@@ -6,6 +6,7 @@ import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { registerOAuthRoutes } from "./oauth";
 import { registerStorageProxy } from "./storageProxy";
 import { registerCareRoutes } from "./careRoutes";
+import { registerChatRoutes } from "./chatRoutes";
 import { registerSocialRoutes } from "./socialRoutes";
 import { registerVideoRoutes } from "./videoRoutes";
 import { registerClaudeRoutes } from "./claudeRoutes";
@@ -685,6 +686,7 @@ async function startServer() {
   registerStorageProxy(app);
   registerOAuthRoutes(app);
   registerCareRoutes(app);
+  registerChatRoutes(app); // 02/12/2026: la live chat del sito al posto di Tidio (client/public/chat-widget.js)
   registerSocialRoutes(app);
   registerVideoRoutes(app);
   registerClaudeRoutes(app);

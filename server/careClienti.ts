@@ -91,8 +91,11 @@ export function estraiDalModuloShopify(testo: string): ClienteDalModulo | null {
 /* Liste                                                               */
 /* ------------------------------------------------------------------ */
 
-/** Canali dove dall'altra parte c'e' sempre una persona. */
-const CANALI_UMANI = /^(whatsapp|wa|instagram|ig|facebook|fb|messenger)/i;
+/**
+ * Canali dove dall'altra parte c'e' sempre una persona. "chat" e' la live chat del
+ * sito (client/public/chat-widget.js): chi scrive li' sta aspettando sulla pagina.
+ */
+const CANALI_UMANI = /^(whatsapp|wa|instagram|ig|facebook|fb|messenger|chat$)/i;
 
 /** Caselle che non rispondono mai: nessuna persona dietro. */
 const MITTENTI_AUTOMATICI =
@@ -260,6 +263,7 @@ const ETICHETTA_CANALE: Record<string, string> = {
   whatsapp: "WhatsApp",
   instagram: "Instagram",
   facebook: "Facebook",
+  chat: "Live chat",
 };
 
 /** Ordini citati nel testo: in cima al messaggio, sono la prima cosa da cercare. */

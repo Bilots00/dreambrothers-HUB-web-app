@@ -340,6 +340,16 @@ export async function upsertCsConversation(data: {
   return Number((r as unknown as { insertId: number }[])[0].insertId);
 }
 
+/** Una conversazione per canale + handle, senza crearla (la live chat legge con questa). */
+export async function getCsConversationByHandle(channel: string, customerHandle: string) {
+  const db = await getDb();
+  if (!db) return null;
+  const rows = await db.select().from(csConversations)
+    .where(and(eq(csConversations.channel, channel), eq(csConversations.customerHandle, customerHandle)))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
 export async function insertCsMessage(data: typeof csMessages.$inferInsert): Promise<number> {
   const db = await getDb();
   if (!db) throw new Error("DB not available");
