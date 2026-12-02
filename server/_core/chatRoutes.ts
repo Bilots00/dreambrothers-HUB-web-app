@@ -4,6 +4,7 @@ import {
   upsertCsConversation,
   insertCsMessage,
   getCsConversationByHandle,
+  updateCsConversation,
   getCsMessagesForConversation,
   getCsConversationById,
   getPendingCsMessages,
@@ -23,7 +24,10 @@ import {
   LimiteMessaggi,
   messaggiPerIlWidget,
   handleVisitatore,
-  nomeVisitatore,
+  sceltaNome,
+  nomeNoto,
+  nomePersona,
+  etichettaCliente,
   MOTIVO_INVIATA_CHAT,
   eRispostaLilyInviata,
   rispostaAutomaticaAccesa,
@@ -97,7 +101,8 @@ function segretoOk(req: Request, res: Response): boolean {
 
 type ChatInAttesa = {
   conversationId: number;
-  nome: string;
+  /** Il nome vero del cliente, o null: allora Lily lo chiede (una volta sola). */
+  nome: string | null;
   pagina: string | null;
   messaggi: { da: "cliente" | "lily" | "andrea"; testo: string; quando: string | null }[];
 };
@@ -123,7 +128,7 @@ async function chatInAttesa(): Promise<ChatInAttesa[]> {
         testo: m.text,
         quando: m.createdAt ? new Date(m.createdAt).toISOString() : null,
       }));
-    out.push({ conversationId: id, nome: convo.customerName || convo.customerHandle, pagina: convo.channelUrl ?? null, messaggi });
+    out.push({ conversationId: id, nome: nomeNoto(convo.customerName), pagina: convo.channelUrl ?? null, messaggi });
   }
   return out;
 }
@@ -186,7 +191,8 @@ async function notifica(p: { conversationId: number; nome: string; handle: strin
   const corpo = p.pagina ? `${p.testo}\n\n(pagina: ${p.pagina})` : p.testo;
   // Un guasto di Telegram non deve far fallire l'invio: il messaggio e' gia' salvato.
   avvisaSuTelegram(
-    testoNotifica({ channel: CANALE, handle: p.handle, nome: p.nome, testo: corpo, conversationId: p.conversationId }),
+    // Niente "chat:uuid" nel messaggio: se l'etichetta contiene gia' l'email, basta quella.
+    testoNotifica({ channel: CANALE, handle: p.nome.includes(p.handle) ? p.nome : p.handle, nome: p.nome, testo: corpo, conversationId: p.conversationId }),
   ).catch((err) => console.warn("[chat] notifica Telegram non partita:", err));
   void avvisaSulTelefono({
     titolo: `💬 Live chat: ${p.nome}`,
@@ -262,14 +268,16 @@ export function registerChatRoutes(app: Express) {
         return;
       }
       const mail = emailValida(email) ? String(email).trim().toLowerCase() : null;
-      const nome = nomeVisitatore({ nome: campoCorto(name, 120), email: mail, visitorId });
       const pagina = campoCorto(page, 500);
       const handle = handleVisitatore(visitorId);
+      const esistente = await getCsConversationByHandle(CANALE, handle);
+      const nomeSalvato = sceltaNome({ attuale: esistente?.customerName, nuovo: name, email: mail, visitorId });
+      const nome = etichettaCliente(nomeSalvato);
 
       const conversationId = await upsertCsConversation({
         userId: OWNER_USER_ID,
         channel: CANALE,
-        customerName: nome,
+        customerName: nomeSalvato,
         customerHandle: handle,
         channelUrl: pagina,
       });
@@ -289,11 +297,11 @@ export function registerChatRoutes(app: Express) {
         campanello.emit("nuovo");
         setTimeout(() => {
           conversationHasPending(conversationId)
-            .then((ancora) => { if (ancora) void notifica({ conversationId, nome, handle: mail ?? handle, testo, pagina }); })
-            .catch(() => void notifica({ conversationId, nome, handle: mail ?? handle, testo, pagina }));
+            .then((ancora) => { if (ancora) void notifica({ conversationId, nome, handle: mail ?? nome, testo, pagina }); })
+            .catch(() => void notifica({ conversationId, nome, handle: mail ?? nome, testo, pagina }));
         }, RETE_DI_SICUREZZA_MS).unref?.();
       } else {
-        void notifica({ conversationId, nome, handle: mail ?? handle, testo, pagina });
+        void notifica({ conversationId, nome, handle: mail ?? nome, testo, pagina });
       }
 
       res.json({ success: true, messageId });
@@ -342,7 +350,7 @@ export function registerChatRoutes(app: Express) {
   app.post("/api/care/chat-reply", async (req: Request, res: Response) => {
     if (!segretoOk(req, res)) return;
     try {
-      const { conversationId, text, needsHuman, reason } = (req.body ?? {}) as Record<string, unknown>;
+      const { conversationId, text, needsHuman, reason, customerName } = (req.body ?? {}) as Record<string, unknown>;
       const id = Number(conversationId);
       const testo = pulisciTesto(text);
       if (!id || !testo) {
@@ -361,7 +369,14 @@ export function registerChatRoutes(app: Express) {
         conversationId: id, text: testo, motivoInviata: MOTIVO_INVIATA_CHAT, serveAndrea, motivo: campoCorto(reason, 300),
       });
       prese.delete(id);
-      const nome = convo.customerName || convo.customerHandle;
+      // Il nome che il cliente ha detto a Lily in chat: si salva solo se non lo sapevamo gia'.
+      let nomeAttuale = convo.customerName;
+      const nomeDetto = nomePersona(customerName);
+      if (nomeDetto && !nomeNoto(nomeAttuale)) {
+        await updateCsConversation(id, { customerName: nomeDetto });
+        nomeAttuale = nomeDetto;
+      }
+      const nome = etichettaCliente(nomeAttuale);
       avvisaSuTelegram(testoAvvisoLily({
         nome,
         domanda: domande.join("\n") || "(messaggio precedente)",
@@ -441,16 +456,19 @@ export function registerChatRoutes(app: Express) {
         return;
       }
       const mail = String(email).trim().toLowerCase();
-      const nome = nomeVisitatore({ nome: campoCorto(name, 120), email: mail, visitorId });
       const pagina = campoCorto(page, 500);
+      const esistente = await getCsConversationByHandle(CANALE, handleVisitatore(visitorId));
+      const nomeSalvato = sceltaNome({ attuale: esistente?.customerName, nuovo: name, email: mail, visitorId });
+      const nome = etichettaCliente(nomeSalvato);
       const conversationId = await upsertCsConversation({
         userId: OWNER_USER_ID,
         channel: CANALE,
-        customerName: nome,
+        customerName: nomeSalvato,
         customerHandle: handleVisitatore(visitorId),
         channelUrl: pagina,
       });
-      const testo = `📧 Email per la risposta: ${mail}`;
+      const nomeDetto = nomePersona(name);
+      const testo = `📧 Email per la risposta: ${mail}${nomeDetto ? ` (nome: ${nomeDetto})` : ""}`;
       const messageId = await insertCsMessage({ conversationId, direction: "in", sender: "customer", text: testo, status: "new" });
       void notifica({ conversationId, nome, handle: mail, testo, pagina });
       res.json({ success: true, messageId });

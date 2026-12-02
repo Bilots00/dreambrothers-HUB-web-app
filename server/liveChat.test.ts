@@ -13,7 +13,11 @@ import {
   emailValida,
   LimiteMessaggi,
   messaggiPerIlWidget,
-  nomeVisitatore,
+  sceltaNome,
+  nomePersona,
+  nomeDaEmail,
+  nomeNoto,
+  etichettaCliente,
   type MessaggioDb,
 } from "./liveChat";
 import { corsLiveChat } from "./_core/chatRoutes";
@@ -153,11 +157,41 @@ describe("messaggiPerIlWidget", () => {
   });
 });
 
-describe("nomeVisitatore", () => {
-  it("usa nome, poi email, poi un'etichetta corta riconoscibile", () => {
-    expect(nomeVisitatore({ nome: "Melanie", email: "m@x.it", visitorId: "abcdef12-3456-7890-abcd-ef1234567890" })).toBe("Melanie");
-    expect(nomeVisitatore({ email: "m@x.it", visitorId: "abcdef12-3456-7890-abcd-ef1234567890" })).toBe("m@x.it");
-    expect(nomeVisitatore({ visitorId: "abcdef12-3456-7890-abcd-ef1234567890" })).toBe("Visitatore chat abcdef");
+describe("nome del cliente", () => {
+  const v = "abcdef12-3456-7890-abcd-ef1234567890";
+  it("accetta solo nomi di persona plausibili", () => {
+    expect(nomePersona("mario")).toBe("Mario");
+    expect(nomePersona("  ANNA maria ")).toBe("Anna Maria");
+    expect(nomePersona("Zoë D'Angelo")).toBe("Zoë D'Angelo");
+    expect(nomePersona("m@x.it")).toBeNull();
+    expect(nomePersona("1264")).toBeNull();
+    expect(nomePersona("http://spam.com")).toBeNull();
+    expect(nomePersona("a")).toBeNull();
+    expect(nomePersona(42)).toBeNull();
+  });
+  it("dall'email ricava il nome solo se evidente", () => {
+    expect(nomeDaEmail("mario.rossi@gmail.com")).toBe("Mario");
+    expect(nomeDaEmail("giulia_bianchi92@libero.it")).toBe("Giulia");
+    expect(nomeDaEmail("rossi@gmail.com")).toBeNull();
+    expect(nomeDaEmail("xx123.ab@gmail.com")).toBeNull();
+    expect(nomeDaEmail("info.shop@negozio.it")).toBeNull();
+  });
+  it("il nome detto vince, quello noto non si perde, poi email e segnaposto", () => {
+    expect(sceltaNome({ nuovo: "Melanie", email: "m@x.it", visitorId: v })).toBe("Melanie");
+    expect(sceltaNome({ attuale: "Melanie", email: "m@x.it", visitorId: v })).toBe("Melanie");
+    expect(sceltaNome({ attuale: "Melanie", visitorId: v })).toBe("Melanie");
+    expect(sceltaNome({ attuale: "Visitatore senza nome (abcd)", email: "mario.rossi@x.it", visitorId: v })).toBe("Mario");
+    expect(sceltaNome({ email: "m@x.it", visitorId: v })).toBe("m@x.it");
+    expect(sceltaNome({ attuale: "m@x.it", visitorId: v })).toBe("m@x.it");
+    expect(sceltaNome({ visitorId: v })).toBe("Visitatore senza nome (abcd)");
+    expect(sceltaNome({ attuale: "Visitatore chat abcdef", visitorId: v })).toBe("Visitatore senza nome (abcd)");
+  });
+  it("su Telegram il cliente non e' mai un numero", () => {
+    expect(nomeNoto("Visitatore chat 344334")).toBeNull();
+    expect(etichettaCliente("Visitatore chat 344334")).toBe("Nuovo visitatore (non ha ancora detto il nome)");
+    expect(etichettaCliente("Visitatore chat 344334")).not.toMatch(/\d/);
+    expect(etichettaCliente("m@x.it")).toBe("m@x.it (non ha ancora detto il nome)");
+    expect(etichettaCliente("Melanie")).toBe("Melanie");
   });
 });
 

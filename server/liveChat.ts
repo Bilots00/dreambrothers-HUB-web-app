@@ -167,9 +167,80 @@ export function handleVisitatore(visitorId: string): string {
   return `chat:${visitorId}`;
 }
 
-/** Il nome con cui compare nella Inbox finche' non lascia nome o email. */
-export function nomeVisitatore(p: { nome?: string | null; email?: string | null; visitorId: string }): string {
-  return p.nome || p.email || `Visitatore chat ${p.visitorId.replace(/-/g, "").slice(0, 6)}`;
+/*
+ * Il nome del cliente.
+ *
+ * Perche': il 02/12/2026 Andrea ha ricevuto su Telegram "Visitatore chat 344334",
+ * come se il cliente fosse un numero. Chiamare una persona per nome (Carnegie) crea
+ * un rapporto, aiuta le recensioni e serve all'operatore umano che un giorno
+ * prendera' la chat. Ma nessun passaggio obbligatorio: il nome arriva, in ordine,
+ * da cio' che dice il cliente (a Lily o nel modulo), dall'account del negozio
+ * (il tema lo passa al widget), o dall'email quando e' evidente (mario.rossi@).
+ */
+
+/** Il segnaposto nella Inbox finche' il nome non si sa (anche quelli vecchi "Visitatore chat"). */
+const SEGNAPOSTO = /^Visitatore (chat|senza nome)\b/i;
+
+export function segnapostoVisitatore(visitorId: string): string {
+  return `Visitatore senza nome (${visitorId.replace(/-/g, "").slice(0, 4)})`;
+}
+
+const LETTERE = new RegExp("^[\\p{L}][\\p{L}' .-]*$", "u");
+
+/** Un nome di persona plausibile, ripulito ("mario" -> "Mario"); null se non lo e'. */
+export function nomePersona(v: unknown): string | null {
+  const t = campoCorto(v, 60)?.replace(/\s+/g, " ").trim();
+  if (!t || t.length < 2 || t.length > 40) return null;
+  // Solo lettere (anche accentate), spazi, apostrofo e trattino: niente email, numeri, link.
+  if (!LETTERE.test(t)) return null;
+  if (t.split(" ").length > 4) return null;
+  return t
+    .split(" ")
+    .map((p) => (p === p.toLowerCase() || p === p.toUpperCase() ? p.charAt(0).toUpperCase() + p.slice(1).toLowerCase() : p))
+    .join(" ");
+}
+
+/** Il nome di battesimo da un'email, solo se evidente: mario.rossi@ -> "Mario". */
+const NON_NOMI = new Set(["info", "shop", "admin", "mail", "email", "contact", "contatti", "hello", "ciao", "support", "sales", "ordini", "order", "orders", "test", "office", "team", "the", "mr", "mrs", "dr"]);
+export function nomeDaEmail(email: string | null | undefined): string | null {
+  const locale = String(email ?? "").split("@")[0]?.toLowerCase() ?? "";
+  const pezzi = locale.split(/[._-]+/).filter(Boolean);
+  // Serve un separatore (nome.cognome): una parola sola puo' essere un cognome o un nickname.
+  if (pezzi.length < 2) return null;
+  const primo = pezzi[0];
+  if (!/^[a-z]{3,15}$/.test(primo) || NON_NOMI.has(primo)) return null;
+  return primo.charAt(0).toUpperCase() + primo.slice(1);
+}
+
+/** Il nome vero se si sa (non il segnaposto, non un'email); altrimenti null. */
+export function nomeNoto(customerName: string | null | undefined): string | null {
+  const n = String(customerName ?? "").trim();
+  if (!n || SEGNAPOSTO.test(n) || n.includes("@")) return null;
+  return n;
+}
+
+/**
+ * Il nome da salvare sulla conversazione. Un nome detto dal cliente vince; un nome
+ * gia' noto non viene mai sovrascritto da un'email o dal segnaposto.
+ */
+export function sceltaNome(p: { attuale?: string | null; nuovo?: unknown; email?: string | null; visitorId: string }): string {
+  return (
+    nomePersona(p.nuovo) ||
+    nomeNoto(p.attuale) ||
+    nomeDaEmail(p.email) ||
+    p.email ||
+    (p.attuale && p.attuale.includes("@") ? p.attuale : null) ||
+    segnapostoVisitatore(p.visitorId)
+  );
+}
+
+/** Come compare il cliente su Telegram e nelle notifiche. */
+export function etichettaCliente(customerName: string | null | undefined): string {
+  const n = nomeNoto(customerName);
+  if (n) return n;
+  const c = String(customerName ?? "");
+  if (c.includes("@")) return `${c} (non ha ancora detto il nome)`;
+  return "Nuovo visitatore (non ha ancora detto il nome)";
 }
 
 /* ------------------------------------------------------------------ */

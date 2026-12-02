@@ -125,6 +125,9 @@ const DOMINI_RUMORE = [
   "microsoftadvertising.com",
   "judge.me",
   "okendo.io",
+  // Loox (app recensioni, disinstallata): il 02/12/2026 "Loox Team" (success@loox.app) era finito su Telegram.
+  "loox.app",
+  "loox.io",
   "luckyorange.com",
   "track123.com",
   "vitals.co",

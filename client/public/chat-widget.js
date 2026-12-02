@@ -42,6 +42,9 @@
     header: ds.headerImage || API + "/chat-widget/header-bg.jpg",
     font: API + "/chat-widget/inter-latin.woff2",
     openSelector: ds.openSelector || "#open-chat",
+    // Il nome del cliente con account, passato dal tema ({{ customer.first_name }}):
+    // Lily lo saluta per nome senza chiedere niente.
+    customerName: String(ds.customerName || "").trim().slice(0, 60),
     fly: ds.fly !== "off",
     mobileLauncher: ds.mobileLauncher || "auto",
     offsetRight: parseInt(ds.offsetRight || "24", 10),
@@ -87,6 +90,7 @@
       botOrder: "Scrivimi il numero d'ordine (es. #1264) e l'email usata per l'acquisto: controllo subito.",
       askEmail: "Lasciaci la tua email: se chiudi la pagina ti rispondiamo lì, di solito entro poche ore.",
       emailPh: "La tua email",
+      namePh: "Il tuo nome (facoltativo)",
       emailThanks: "Perfetto! Ti scriviamo a {email} appena rispondiamo. Puoi chiudere la pagina tranquillamente.",
       notDelivered: "Non consegnato. Tocca per riprovare.",
       tooMany: "Hai scritto molti messaggi di fila: riprova tra qualche minuto.",
@@ -121,6 +125,7 @@
       botOrder: "Send me your order number (e.g. #1264) and the email you used to buy: I'll check right away.",
       askEmail: "Leave us your email: if you close the page we'll reply there, usually within a few hours.",
       emailPh: "Your email",
+      namePh: "Your name (optional)",
       emailThanks: "Perfect! We'll write to {email} as soon as we reply. You can close the page.",
       notDelivered: "Not delivered. Tap to retry.",
       tooMany: "You've sent a lot of messages in a row: please try again in a few minutes.",
@@ -373,6 +378,8 @@
     ".typing span:first-child{margin-left:4px;}.typing span:nth-child(2){animation-delay:-1.1s;}.typing span:nth-child(3){animation-delay:-.9s;}",
     "@keyframes blink{0%,60%,100%{transform:initial}30%{transform:translateY(-5px)}}",
     ".email-form{margin-top:10px;position:relative;}",
+    ".email-form .ef-row{position:relative;}",
+    ".email-form input.ef-name{padding-right:16px;margin-bottom:8px;}",
     ".email-form input{display:block;width:100%;font:inherit;font-size:16px;line-height:normal;padding:12px 44px 12px 16px;border-radius:12px;border:1px solid rgba(108,125,159,.24);background:#fff;color:#080f1a;outline:none;}",
     ".email-form input::placeholder{color:#647491;opacity:1;}",
     ".email-form button{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:32px;height:32px;display:flex;align-items:center;justify-content:center;border-radius:8px;color:var(--action);}",
@@ -483,8 +490,10 @@
   function messageHTML(m) {
     if (m.kind === "email-form") {
       return '<div class="message message-operator" data-k="' + m.k + '">' + rich(T.askEmail) +
-        '<form class="email-form" novalidate><input type="email" autocomplete="email" inputmode="email" placeholder="' + esc(T.emailPh) + '" aria-label="' + esc(T.emailPh) + '">' +
-        '<button type="submit" aria-label="' + esc(T.send) + '">' + I.arrow + "</button></form></div>";
+        '<form class="email-form" novalidate>' +
+        (nomeCliente() ? "" : '<input class="ef-name" type="text" name="nome" autocomplete="given-name" maxlength="40" placeholder="' + esc(T.namePh) + '" aria-label="' + esc(T.namePh) + '">') +
+        '<div class="ef-row"><input type="email" autocomplete="email" inputmode="email" placeholder="' + esc(T.emailPh) + '" aria-label="' + esc(T.emailPh) + '">' +
+        '<button type="submit" aria-label="' + esc(T.send) + '">' + I.arrow + "</button></div></form></div>";
     }
     if (m.kind === "typing") return '<div class="message message-operator typing" data-k="' + m.k + '"><span></span><span></span><span></span></div>';
     var cls = m.kind === "vis" || m.kind === "vis-local" ? "message-visitor" : "message-operator";
@@ -721,7 +730,7 @@
     leggiConfig().then(function () { deliver(m); });
   }
   function deliver(m) {
-    var body = { visitorId: S.visitorId, text: m.text, page: location.href, email: S.email || undefined };
+    var body = { visitorId: S.visitorId, text: m.text, page: location.href, email: S.email || undefined, name: nomeCliente() || undefined };
     if (starterContext && !hasConversation()) body.text = starterContext + "\n" + m.text;
     api("/api/chat/send", body).then(function (r) {
       if (r && r.success) {
@@ -745,10 +754,14 @@
     }).catch(function () { m.status = "failed"; save(); renderMessages(); });
   }
   function retry(m) { m.status = "sending"; save(); renderMessages(); deliver(m); }
+  /** Il nome se lo sappiamo: detto nel modulo, oppure dall'account del negozio. */
+  function nomeCliente() { return S.name || CFG.customerName || ""; }
   function submitEmail(e) {
     e.preventDefault();
     var form = e.currentTarget;
-    var input = form.querySelector("input");
+    var input = form.querySelector('input[type="email"]');
+    var nomeInput = form.querySelector('input[name="nome"]');
+    var nome = nomeInput ? nomeInput.value.trim().slice(0, 40) : "";
     var email = input.value.trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
       form.classList.remove("shake"); void form.offsetWidth;
@@ -757,14 +770,19 @@
     }
     form.classList.remove("error");
     input.disabled = true;
-    api("/api/chat/contact", { visitorId: S.visitorId, email: email, page: location.href }).then(function (r) {
+    api("/api/chat/contact", { visitorId: S.visitorId, email: email, name: nome || nomeCliente() || undefined, page: location.href }).then(function (r) {
       if (!r || !r.success) { input.disabled = false; form.classList.add("error", "shake"); return; }
       S.email = email.toLowerCase();
+      if (nome) S.name = nome.split(/\s+/).map(function (p) {
+        return p === p.toLowerCase() || p === p.toUpperCase() ? p.charAt(0).toUpperCase() + p.slice(1).toLowerCase() : p;
+      }).join(" ");
       if (r.messageId) { S.hidden.push(r.messageId); if (r.messageId > S.lastId) S.lastId = r.messageId; }
       S.msgs = S.msgs.filter(function (x) { return x.kind !== "email-form"; });
       save();
       renderMessages();
-      push({ kind: "bot", text: T.emailThanks.replace("{email}", S.email) });
+      var grazie = T.emailThanks.replace("{email}", S.email);
+      if (nomeCliente()) grazie = grazie.replace(/^(Perfetto|Perfect)!/, "$1, " + nomeCliente() + "!");
+      push({ kind: "bot", text: grazie });
     }).catch(function () { input.disabled = false; form.classList.add("error", "shake"); });
   }
   function antiFantasma() {

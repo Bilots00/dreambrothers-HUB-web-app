@@ -106,6 +106,7 @@ describe("classifica", () => {
       ["support@judge.me", "Critical Role, Shopify, WPP Media"],
       ["noreply@google.com", "Il tuo codice di verifica di Play Console"],
       ["support@zendrop.com", "Hello Andrea, thank you for your patience"],
+      ["success@loox.app", "Loox Team"],
     ];
     for (const [handle, oggetto] of rumore) {
       const v = classifica({ channel: "email", handle, testo: daInbox(oggetto, oggetto) });
