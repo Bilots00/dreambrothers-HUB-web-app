@@ -37,7 +37,9 @@
     color: ds.color || "#0075e3",
     action: ds.actionColor || "#0566ff",
     logo: ds.logo || API + "/chat-widget/logo-dreambrothers.png",
-    header: ds.headerImage || API + "/chat-widget/header-bg.svg",
+    // Foto di Alex Gruber su Unsplash (licenza Unsplash, uso commerciale libero):
+    // https://unsplash.com/photos/ZOCb5G9tA7A
+    header: ds.headerImage || API + "/chat-widget/header-bg.jpg",
     font: API + "/chat-widget/inter-latin.woff2",
     openSelector: ds.openSelector || "#open-chat",
     fly: ds.fly !== "off",
@@ -289,7 +291,7 @@
 
     /* home: header blu */
     ".chat-header{position:relative;z-index:4;background:var(--bg);color:var(--text);padding:20px;display:flex;flex-direction:column;flex:0 0 auto;}",
-    ".chat-header .bgimg{position:absolute;inset:0;background-image:url(" + CFG.header + ");background-size:cover;opacity:.16;overflow:hidden;pointer-events:none;}",
+    ".chat-header .bgimg{position:absolute;inset:0;background-image:url(" + CFG.header + ");background-size:cover;background-position:center 35%;opacity:.16;overflow:hidden;pointer-events:none;}",
     ".hrow{position:relative;display:flex;align-items:center;gap:8px;height:40px;}",
     ".ava{width:32px;height:32px;border-radius:4px;background-color:var(--bg);background-image:url(" + CFG.logo + ");background-size:cover;background-position:center;flex:0 0 auto;}",
     ".hbtns{margin-left:auto;margin-right:-2px;display:flex;flex-direction:row-reverse;align-items:center;}",

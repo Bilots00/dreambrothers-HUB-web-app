@@ -49,8 +49,10 @@ La replica e' `client/public/chat-widget.js`; le rotte sono `server/_core/chatRo
 ## Scelte nostre (non presenti in Tidio)
 
 - Logo e marchio Dream Brothers, nessun "Powered by".
-- Illustrazione dell'header disegnata da noi (`chat-widget/header-bg.svg`) al posto della foto
-  di serie di Tidio: al 16% sul blu e' indistinguibile.
+- Foto dell'header: escursionista sopra le nuvole di Alex Gruber su Unsplash (licenza Unsplash,
+  https://unsplash.com/photos/ZOCb5G9tA7A), in `chat-widget/header-bg.jpg`, al posto della foto di
+  serie di Tidio. Un'illustrazione disegnata a mano era stata scartata il 02/12: su mobile
+  l'omino sembrava finto.
 - Font Inter (OFL) servito da noi; emoji Twemoji (CC-BY 4.0) come in Tidio.
 - Pulsanti rapidi con risposta del bot locale; anti-fantasma: dopo 2 minuti senza risposta
   umana chiede l'email (`/api/chat/contact`).
