@@ -25,7 +25,7 @@ const OWNER_USER_ID = 1;
 
 const API_VERSION = process.env.SHOPIFY_API_VERSION || "2026-04";
 
-async function shopify<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
+export async function shopify<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
   const shop = process.env.SHOPIFY_SHOP;
   const token = process.env.SHOPIFY_ADMIN_TOKEN;
   if (!shop || !token) throw new Error("Mancano SHOPIFY_SHOP / SHOPIFY_ADMIN_TOKEN nelle variabili Railway.");

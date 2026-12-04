@@ -13,7 +13,7 @@ import {
   updateCsConversation,
 } from "../db";
 import { classifica, estraiDalModuloShopify, testoNotifica } from "../careClienti";
-import { avvisaSuTelegram } from "../shopifyChargebacks";
+import { avvisaSuTelegram, shopify } from "../shopifyChargebacks";
 import { avvisaSulTelefono, quantiIscritti } from "../webPush";
 
 // The local Claude agent is considered "online" if it pinged the heartbeat within this window.
@@ -182,6 +182,48 @@ export function registerCareRoutes(app: Express) {
     } catch (err) {
       console.warn("[care/admin/conversations] error:", err);
       res.status(500).json({ error: "list failed" });
+    }
+  });
+
+  // Contesto per le bozze di Lily: ordini del cliente con stato, articoli, tracking
+  // e soprattutto le NOTE interne di Andrea (es. #1265: decisioni gia' prese). Senza
+  // questo la bozza ignorava la storia del cliente. Niente campi Customer: il piano
+  // Shopify li blocca (vedi shopifyChargebacks.ts), si filtra per email lato query.
+  app.get("/api/care/contesto", async (req: Request, res: Response) => {
+    if (!checkSecret(req, res)) return;
+    const email = String(req.query.email ?? "").trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: "email non valida" });
+      return;
+    }
+    try {
+      type O = { name: string; createdAt: string; displayFinancialStatus: string; displayFulfillmentStatus: string;
+        note: string | null; tags: string[]; totalPriceSet: { shopMoney: { amount: string; currencyCode: string } };
+        lineItems: { nodes: { title: string; variantTitle: string | null; quantity: number }[] };
+        fulfillments: { createdAt: string; displayStatus: string | null; trackingInfo: { number: string | null }[] }[] };
+      const d = await shopify<{ orders: { nodes: O[] } }>(
+        `query($q: String!) { orders(first: 5, query: $q, sortKey: CREATED_AT, reverse: true) { nodes {
+          name createdAt displayFinancialStatus displayFulfillmentStatus note tags
+          totalPriceSet { shopMoney { amount currencyCode } }
+          lineItems(first: 10) { nodes { title variantTitle quantity } }
+          fulfillments { createdAt displayStatus trackingInfo { number } } } } }`,
+        { q: `email:${email}` },
+      );
+      const ordini = d.orders.nodes.map((o) => ({
+        ordine: o.name,
+        data: o.createdAt.slice(0, 10),
+        totale: `${o.totalPriceSet.shopMoney.amount} ${o.totalPriceSet.shopMoney.currencyCode}`,
+        pagamento: o.displayFinancialStatus,
+        evasione: o.displayFulfillmentStatus,
+        articoli: o.lineItems.nodes.map((l) => `${l.quantity}x ${l.title}${l.variantTitle ? ` (${l.variantTitle})` : ""}`),
+        spedizioni: o.fulfillments.map((f) => `${f.createdAt.slice(0, 10)} ${f.displayStatus ?? ""} ${f.trackingInfo.map((t) => t.number).filter(Boolean).join(",")}`.trim()),
+        note: o.note ?? "",
+        tag: o.tags,
+      }));
+      res.json({ success: true, ordini });
+    } catch (err) {
+      console.warn("[care/contesto] error:", err);
+      res.json({ success: false, ordini: [], errore: String(err).slice(0, 200) });
     }
   });
 
