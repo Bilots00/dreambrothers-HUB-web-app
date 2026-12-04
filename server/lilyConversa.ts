@@ -1,0 +1,277 @@
+/**
+ * Andrea parla con Lily su Telegram (@DB_CustomerCare_bot).
+ *
+ * Fino al 04/12/2026 il bot di Lily sapeva solo AVVISARE: se Andrea le scriveva
+ * "mi sono perso qualche messaggio oggi?" non rispondeva nessuno. Ora:
+ *
+ *   Telegram --webhook--> web app (qui, coda in memoria)
+ *            --long-poll /api/care/chat-queue (campo "andrea")--> Lily sul VPS
+ *            (claude -p, piano Max, zero costi API) --/api/care/lily-risposta--> Telegram
+ *
+ * Lily riceve insieme alla domanda il BRIEFING della Inbox (ultime 72 ore: chi ha
+ * scritto, da quale canale, chi aspetta ancora una risposta) e lo storico breve
+ * della chat con Andrea. Nessuna variabile nuova su Railway: usa il token del bot
+ * gia' presente (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID) e registra il webhook da sola.
+ * Accetta messaggi SOLO dalla chat di Andrea.
+ */
+import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
+import type { Express, Request, Response } from "express";
+import { getCsConversationsForUser, getCsMessagesForConversation } from "./db";
+
+const OWNER_USER_ID = 1;
+const PERCORSO_WEBHOOK = "/api/telegram/lily";
+/** Se Lily (VPS) non risponde entro questo tempo, Andrea lo sa invece di aspettare nel vuoto. */
+const ATTESA_MASSIMA_MS = 150_000;
+/** Una domanda presa dal VPS ma senza risposta torna in coda dopo questo tempo. */
+const RIPROVA_DOPO_MS = 130_000;
+
+export type DomandaAndrea = { id: number; testo: string; quando: number; presaIl?: number };
+type Battuta = { da: "andrea" | "lily"; testo: string };
+
+const domande = new Map<number, DomandaAndrea>();
+let storico: Battuta[] = [];
+let prossimoId = 1;
+
+/** Sveglia il long-poll del VPS quando arriva una domanda di Andrea. */
+export const svegliaLily = new EventEmitter();
+svegliaLily.setMaxListeners(50);
+
+export function segretoWebhook(segretoCare = process.env.CARE_WEBHOOK_SECRET ?? ""): string {
+  return createHash("sha256").update(`${segretoCare}|lily-telegram`).digest("hex").slice(0, 48);
+}
+
+export function aggiungiAStorico(lista: Battuta[], b: Battuta, massimo = 16): Battuta[] {
+  return [...lista, { da: b.da, testo: b.testo.slice(0, 1500) }].slice(-massimo);
+}
+
+/** Le domande da dare al VPS adesso: mai prese, o prese da troppo senza risposta. */
+export function domandeAndreaDaServire(adesso = Date.now()): DomandaAndrea[] {
+  return Array.from(domande.values()).filter((d) => !d.presaIl || adesso - d.presaIl > RIPROVA_DOPO_MS);
+}
+
+export function segnaDomandePrese(lista: DomandaAndrea[], adesso = Date.now()): void {
+  for (const d of lista) {
+    const x = domande.get(d.id);
+    if (x) x.presaIl = adesso;
+  }
+}
+
+export function storicoConAndrea(): Battuta[] {
+  return storico.slice();
+}
+
+/* ---------------- briefing della Inbox ---------------- */
+
+const CANALI: Record<string, string> = {
+  email: "📧 Email", chat: "💬 Live chat", whatsapp: "🟢 WhatsApp", instagram: "📸 Instagram",
+  facebook: "📘 Facebook", form: "📝 Modulo contatti", contact: "📝 Modulo contatti",
+};
+
+export type VoceBriefing = {
+  conversazione: number;
+  canale: string;
+  cliente: string;
+  stato: string;
+  nonLetta: boolean;
+  aspettaRisposta: boolean;
+  ultimoMessaggio: string;
+  quando: string;
+  ultimi: { chi: string; testo: string; quando: string }[];
+  link: string;
+};
+
+function ora(d: Date | string | null | undefined): string {
+  if (!d) return "?";
+  return new Date(d).toLocaleString("it-IT", { timeZone: "Europe/Rome", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+}
+
+/** Le conversazioni delle ultime `ore` ore, piu' recenti prima, con gli ultimi messaggi. */
+export async function briefingInbox(ore = 72, massimo = 30): Promise<VoceBriefing[]> {
+  const limite = Date.now() - ore * 3600_000;
+  const conv = (await getCsConversationsForUser(OWNER_USER_ID))
+    .filter((c) => c.lastMessageAt && new Date(c.lastMessageAt).getTime() >= limite)
+    .slice(0, massimo);
+  const out: VoceBriefing[] = [];
+  for (const c of conv) {
+    const msg = await getCsMessagesForConversation(c.id);
+    const ultimo = msg[msg.length - 1];
+    out.push({
+      conversazione: c.id,
+      canale: CANALI[c.channel] ?? c.channel,
+      cliente: c.customerName || c.customerHandle,
+      stato: c.status === "archived" ? "archiviata" : c.status === "needs_human" ? "serve Andrea" : c.status === "ai_handled" ? "gestita da Lily" : "aperta",
+      nonLetta: !!c.unread,
+      aspettaRisposta: !!ultimo && ultimo.direction === "in" && c.status !== "archived",
+      ultimoMessaggio: (ultimo?.text ?? "").replace(/\s+/g, " ").slice(0, 400),
+      quando: ora(c.lastMessageAt),
+      ultimi: msg.slice(-4).map((m) => ({
+        chi: m.direction === "in" ? "cliente" : m.sender === "human" ? "Andrea" : "Lily",
+        testo: m.text.replace(/\s+/g, " ").slice(0, 300),
+        quando: ora(m.createdAt),
+      })),
+      link: `/care?c=${c.id}`,
+    });
+  }
+  return out;
+}
+
+/* ---------------- Telegram ---------------- */
+
+function token(): string | undefined {
+  return process.env.TELEGRAM_BOT_TOKEN;
+}
+
+async function tg(metodo: string, corpo: Record<string, unknown>): Promise<{ ok: boolean; result?: any; description?: string }> {
+  const t = token();
+  if (!t) return { ok: false, description: "TELEGRAM_BOT_TOKEN mancante" };
+  try {
+    const r = await fetch(`https://api.telegram.org/bot${t}/${metodo}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(corpo),
+    });
+    return (await r.json()) as { ok: boolean; result?: any; description?: string };
+  } catch (err) {
+    return { ok: false, description: String(err) };
+  }
+}
+
+/** Testo semplice (niente HTML: una risposta con "<" non deve far fallire l'invio), a pezzi da 4000. */
+export function pezziTelegram(testo: string, max = 4000): string[] {
+  const out: string[] = [];
+  let resto = testo.trim();
+  while (resto.length > max) {
+    let taglio = resto.lastIndexOf("\n", max);
+    if (taglio < max / 2) taglio = max;
+    out.push(resto.slice(0, taglio).trim());
+    resto = resto.slice(taglio).trim();
+  }
+  if (resto) out.push(resto);
+  return out;
+}
+
+export async function scriviAdAndrea(testo: string): Promise<boolean> {
+  const chat = process.env.TELEGRAM_CHAT_ID;
+  if (!chat) return false;
+  let ok = true;
+  for (const p of pezziTelegram(testo)) {
+    const r = await tg("sendMessage", { chat_id: chat, text: p, disable_web_page_preview: true });
+    if (!r.ok) {
+      console.warn("[lily-conversa] Telegram ha rifiutato:", r.description);
+      ok = false;
+    }
+  }
+  return ok;
+}
+
+export async function attivaWebhookLily(): Promise<string> {
+  const segretoCare = process.env.CARE_WEBHOOK_SECRET;
+  const dominio = process.env.PUBLIC_BASE_URL?.replace(/\/$/, "")
+    || (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : "")
+    || (process.env.RAILWAY_ENVIRONMENT_NAME === "production" ? "https://meta-ai-media-buyer-production.up.railway.app" : "");
+  if (!token() || !process.env.TELEGRAM_CHAT_ID || !segretoCare || !dominio) return "saltato: mancano token, chat, segreto o dominio";
+  const me = await tg("getMe", {});
+  const username = String(me.result?.username ?? "");
+  // Solo il bot di Lily: se un giorno TELEGRAM_BOT_TOKEN fosse un altro bot, non gli rubiamo i messaggi.
+  if (!me.ok || !/care/i.test(username)) return `saltato: il bot e' @${username || "?"}, non quello di Lily`;
+  const url = `${dominio}${PERCORSO_WEBHOOK}`;
+  const info = await tg("getWebhookInfo", {});
+  if (info.ok && info.result?.url === url) return `gia' attivo su @${username}`;
+  const r = await tg("setWebhook", { url, secret_token: segretoWebhook(segretoCare), allowed_updates: ["message"], drop_pending_updates: false });
+  if (r.ok) {
+    void tg("setMyCommands", { commands: [
+      { command: "oggi", description: "Chi mi ha scritto oggi e a chi devo rispondere" },
+      { command: "reset", description: "Ricomincia la conversazione con Lily" },
+    ] });
+  }
+  return r.ok ? `attivato su @${username}` : `errore: ${r.description}`;
+}
+
+/* ---------------- rotte ---------------- */
+
+function segretoOk(req: Request, res: Response): boolean {
+  const atteso = process.env.CARE_WEBHOOK_SECRET;
+  if (!atteso || req.headers["x-care-secret"] !== atteso) {
+    res.status(401).json({ error: "Unauthorized" });
+    return false;
+  }
+  return true;
+}
+
+export function registerLilyConversa(app: Express): void {
+  app.post(PERCORSO_WEBHOOK, async (req: Request, res: Response) => {
+    if (req.headers["x-telegram-bot-api-secret-token"] !== segretoWebhook()) {
+      res.status(401).end();
+      return;
+    }
+    res.json({ ok: true }); // Telegram vuole un 200 subito, il resto va avanti da solo
+    const msg = (req.body ?? {}).message;
+    if (!msg || String(msg.chat?.id) !== String(process.env.TELEGRAM_CHAT_ID)) return;
+    let testo = String(msg.text ?? msg.caption ?? "").trim();
+    if (!testo) {
+      void scriviAdAndrea("Per ora leggo solo messaggi scritti ✍️ (niente vocali o foto). Scrivimi pure!");
+      return;
+    }
+    if (/^\/start\b/.test(testo)) {
+      void scriviAdAndrea("Ciao Andrea, sono Lily 👋\nChiedimi pure: \"mi sono perso qualcosa oggi?\", \"cosa ha scritto Rayvano?\", \"a chi devo ancora rispondere?\".\nGuardo la Inbox delle ultime 72 ore (email, live chat, WhatsApp, modulo contatti).");
+      return;
+    }
+    if (/^\/reset\b/.test(testo)) {
+      storico = [];
+      void scriviAdAndrea("Fatto, ricominciamo da capo 🙂");
+      return;
+    }
+    if (/^\/oggi\b/.test(testo)) testo = "Chi mi ha scritto oggi e a chi devo ancora rispondere?";
+    const d: DomandaAndrea = { id: prossimoId++, testo: testo.slice(0, 3000), quando: Date.now() };
+    domande.set(d.id, d);
+    storico = aggiungiAStorico(storico, { da: "andrea", testo: d.testo });
+    void tg("sendChatAction", { chat_id: process.env.TELEGRAM_CHAT_ID, action: "typing" });
+    svegliaLily.emit("domanda");
+    setTimeout(() => {
+      if (domande.has(d.id)) {
+        domande.delete(d.id);
+        void scriviAdAndrea("⚠️ Lily non riesce a risponderti adesso (il servizio sul VPS sembra spento o occupato). Le notifiche dei clienti continuano ad arrivare normalmente. Riprova tra qualche minuto.");
+      }
+    }, ATTESA_MASSIMA_MS).unref?.();
+  });
+
+  // Lily (VPS) -> la risposta per Andrea.
+  app.post("/api/care/lily-risposta", async (req: Request, res: Response) => {
+    if (!segretoOk(req, res)) return;
+    const { id, text } = (req.body ?? {}) as Record<string, unknown>;
+    const d = domande.get(Number(id));
+    const testo = typeof text === "string" ? text.trim().slice(0, 12000) : "";
+    if (!testo) {
+      res.status(400).json({ error: "text richiesto" });
+      return;
+    }
+    if (d) domande.delete(d.id);
+    storico = aggiungiAStorico(storico, { da: "lily", testo });
+    const ok = await scriviAdAndrea(testo);
+    res.json({ success: ok, giaScaduta: !d });
+  });
+
+  // Prova a mano / diagnosi: rimette il webhook e dice com'e' andata.
+  app.post("/api/care/lily-webhook", async (req: Request, res: Response) => {
+    if (!segretoOk(req, res)) return;
+    res.json({ success: true, esito: await attivaWebhookLily() });
+  });
+
+  // Il briefing anche fuori dal long-poll (test, altri agenti).
+  app.get("/api/care/lily-briefing", async (req: Request, res: Response) => {
+    if (!segretoOk(req, res)) return;
+    try {
+      res.json({ success: true, conversazioni: await briefingInbox() });
+    } catch (err) {
+      console.warn("[lily-briefing] error:", err);
+      res.status(500).json({ error: "briefing non disponibile" });
+    }
+  });
+
+  setTimeout(() => {
+    attivaWebhookLily()
+      .then((esito) => console.log(`[lily-conversa] webhook Telegram: ${esito}`))
+      .catch((err) => console.warn("[lily-conversa] webhook non attivato:", err));
+  }, 15_000).unref?.();
+}

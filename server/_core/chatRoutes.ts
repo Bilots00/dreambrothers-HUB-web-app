@@ -36,6 +36,8 @@ import {
   linkConversazione,
 } from "../liveChat";
 import { messaggioRicerca, messaggioArtFinder } from "../tracciaSito";
+import { RaccoltaRicerche, tipoRicerca, messaggioRicerche, type TipoRicerca } from "../ricercheSito";
+import { domandeAndreaDaServire, segnaDomandePrese, svegliaLily, briefingInbox, storicoConAndrea } from "../lilyConversa";
 import { statoOrdine, numeroOrdine } from "../ordiniPerLily";
 
 // Live chat del sito (client/public/chat-widget.js). Rotte PUBBLICHE: le chiama il
@@ -60,7 +62,9 @@ const limiteInvio = new LimiteMessaggi(20, 10 * 60_000);
 const limiteLettura = new LimiteMessaggi(300, 10 * 60_000);
 
 // Avvisi dal sito (ricerche, quiz): limiti per IP, piu' larghi per le ricerche.
-const limiteRicerche = new LimiteMessaggi(30, 10 * 60_000);
+// Il tema manda la ricerca mentre il cliente scrive: tante chiamate, ma ora NON
+// diventano notifiche (le fonde RaccoltaRicerche), quindi il limite e' largo.
+const limiteRicerche = new LimiteMessaggi(200, 10 * 60_000);
 const limiteQuiz = new LimiteMessaggi(5, 10 * 60_000);
 
 const sviluppo = process.env.NODE_ENV === "development";
@@ -173,6 +177,37 @@ async function avvisaSito(testo: string): Promise<void> {
   await avvisaSuTelegram(testo).catch((err) => console.warn("[track] avviso non partito:", err));
 }
 
+/**
+ * Ricerche: centro assistenza -> Lily; prodotti -> SOLO il bot del sito
+ * (Wishlist Notifier, variabili TELEGRAM_SITE_*). Senza quelle variabili le
+ * ricerche prodotti restano nel log: mai piu' sul bot di Lily.
+ */
+async function inviaRicerche(tipo: TipoRicerca, query: string[], pagina: string): Promise<void> {
+  const testo = messaggioRicerche(tipo, query, pagina);
+  if (tipo === "assistenza") {
+    await avvisaSuTelegram(testo).catch((err) => console.warn("[track] avviso assistenza non partito:", err));
+    return;
+  }
+  const token = process.env.TELEGRAM_SITE_BOT_TOKEN;
+  const chatId = process.env.TELEGRAM_SITE_CHAT_ID;
+  if (!token || !chatId) {
+    console.log(`[track] ricerca prodotti (nessun bot del sito configurato): ${query.join(" | ")}`);
+    return;
+  }
+  try {
+    const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: chatId, text: testo, parse_mode: "HTML", disable_web_page_preview: true }),
+    });
+    if (!r.ok) console.warn("[track] Telegram (bot del sito) ha rifiutato:", r.status);
+  } catch (err) {
+    console.warn("[track] Telegram (bot del sito) irraggiungibile:", err);
+  }
+}
+
+const raccoltaRicerche = new RaccoltaRicerche((tipo, query, pagina) => void inviaRicerche(tipo, query, pagina));
+
 function ipDi(req: Request): string {
   const xff = String(req.headers["x-forwarded-for"] ?? "").split(",")[0].trim();
   return xff || req.socket.remoteAddress || "?";
@@ -248,7 +283,9 @@ export function registerChatRoutes(app: Express) {
       res.status(429).json({ error: "troppe richieste" });
       return;
     }
-    void avvisaSito(testo);
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const visitatore = typeof b.visitorId === "string" && b.visitorId.length <= 100 ? `v:${b.visitorId}` : `ip:${ipDi(req)}`;
+    raccoltaRicerche.aggiungi(visitatore, tipoRicerca(b), String(b.q ?? "").trim().slice(0, 200), campoCorto(b.page, 300) ?? "");
     res.json({ success: true });
   });
 
@@ -342,24 +379,34 @@ export function registerChatRoutes(app: Express) {
     if (!segretoOk(req, res)) return;
     lilyUltimoContatto = Date.now();
     try {
-      const { accesa } = await rispostaAutomaticaOra();
-      if (!accesa) {
-        res.json({ success: true, risparmio: true, chat: [] });
-        return;
-      }
-      let chat = await chatInAttesa();
-      if (!chat.length) {
+      // Le domande di Andrea su Telegram passano SEMPRE, anche in modalita' risparmio:
+      // e' lui che chiede, non un cliente (vedi server/lilyConversa.ts).
+      const leggi = async () => {
+        const { accesa } = await rispostaAutomaticaOra();
+        return { accesa, chat: accesa ? await chatInAttesa() : [], andrea: domandeAndreaDaServire() };
+      };
+      let stato = await leggi();
+      if (!stato.chat.length && !stato.andrea.length) {
         const attesaMs = Math.min(Math.max(parseInt(String(req.query.wait ?? "25"), 10) || 25, 1), 25) * 1000;
         await new Promise<void>((fine) => {
-          const t = setTimeout(fine, attesaMs);
-          campanello.once("nuovo", () => { clearTimeout(t); setTimeout(fine, 300); });
-          req.on("close", () => { clearTimeout(t); fine(); });
+          const sveglia = () => { clearTimeout(t); campanello.off("nuovo", sveglia); svegliaLily.off("domanda", sveglia); setTimeout(fine, 300); };
+          const t = setTimeout(() => { campanello.off("nuovo", sveglia); svegliaLily.off("domanda", sveglia); fine(); }, attesaMs);
+          campanello.once("nuovo", sveglia);
+          svegliaLily.once("domanda", sveglia);
+          req.on("close", () => { clearTimeout(t); campanello.off("nuovo", sveglia); svegliaLily.off("domanda", sveglia); fine(); });
         });
         lilyUltimoContatto = Date.now();
-        chat = await chatInAttesa();
+        stato = await leggi();
       }
-      for (const c of chat) prese.set(c.conversationId, Date.now());
-      res.json({ success: true, risparmio: false, chat });
+      for (const c of stato.chat) prese.set(c.conversationId, Date.now());
+      let andrea: Array<{ id: number; testo: string; storico: ReturnType<typeof storicoConAndrea>; briefing: Awaited<ReturnType<typeof briefingInbox>> }> = [];
+      if (stato.andrea.length) {
+        segnaDomandePrese(stato.andrea);
+        const briefing = await briefingInbox().catch(() => []);
+        const storicoChat = storicoConAndrea();
+        andrea = stato.andrea.map((d) => ({ id: d.id, testo: d.testo, storico: storicoChat, briefing }));
+      }
+      res.json({ success: true, risparmio: !stato.accesa, chat: stato.chat, andrea });
     } catch (err) {
       console.warn("[care/chat-queue] error:", err);
       res.status(500).json({ error: "coda non disponibile" });
