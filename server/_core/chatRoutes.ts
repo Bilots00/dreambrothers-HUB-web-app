@@ -191,7 +191,10 @@ async function inviaRicerche(tipo: TipoRicerca, query: string[], pagina: string)
   const token = process.env.TELEGRAM_SITE_BOT_TOKEN;
   const chatId = process.env.TELEGRAM_SITE_CHAT_ID;
   if (!token || !chatId) {
-    console.log(`[track] ricerca prodotti (nessun bot del sito configurato): ${query.join(" | ")}`);
+    // Nessuna variabile nuova: le manda il VPS col bot che ha gia' (Jordan,
+    // TELEGRAM_BOT_TOKEN in ~/.bot.env), ritirandole dalla coda di Lily.
+    avvisiProdotti.push(testo);
+    if (avvisiProdotti.length > 50) avvisiProdotti.splice(0, avvisiProdotti.length - 50);
     return;
   }
   try {
@@ -205,6 +208,9 @@ async function inviaRicerche(tipo: TipoRicerca, query: string[], pagina: string)
     console.warn("[track] Telegram (bot del sito) irraggiungibile:", err);
   }
 }
+
+/** Ricerche prodotti in attesa che il VPS le inoltri (campo avvisiProdotti di chat-queue). */
+const avvisiProdotti: string[] = [];
 
 const raccoltaRicerche = new RaccoltaRicerche((tipo, query, pagina) => void inviaRicerche(tipo, query, pagina));
 
@@ -406,7 +412,8 @@ export function registerChatRoutes(app: Express) {
         const storicoChat = storicoConAndrea();
         andrea = stato.andrea.map((d) => ({ id: d.id, testo: d.testo, storico: storicoChat, briefing }));
       }
-      res.json({ success: true, risparmio: !stato.accesa, chat: stato.chat, andrea });
+      const daInoltrare = avvisiProdotti.splice(0, avvisiProdotti.length);
+      res.json({ success: true, risparmio: !stato.accesa, chat: stato.chat, andrea, avvisiProdotti: daInoltrare });
     } catch (err) {
       console.warn("[care/chat-queue] error:", err);
       res.status(500).json({ error: "coda non disponibile" });

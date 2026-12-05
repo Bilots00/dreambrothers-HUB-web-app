@@ -22,9 +22,9 @@ import { getCsConversationsForUser, getCsMessagesForConversation } from "./db";
 const OWNER_USER_ID = 1;
 const PERCORSO_WEBHOOK = "/api/telegram/lily";
 /** Se Lily (VPS) non risponde entro questo tempo, Andrea lo sa invece di aspettare nel vuoto. */
-const ATTESA_MASSIMA_MS = 150_000;
+const ATTESA_MASSIMA_MS = 60_000;
 /** Una domanda presa dal VPS ma senza risposta torna in coda dopo questo tempo. */
-const RIPROVA_DOPO_MS = 130_000;
+const RIPROVA_DOPO_MS = 55_000;
 
 export type DomandaAndrea = { id: number; testo: string; quando: number; presaIl?: number };
 type Battuta = { da: "andrea" | "lily"; testo: string };
@@ -114,6 +114,26 @@ export async function briefingInbox(ore = 72, massimo = 30): Promise<VoceBriefin
     });
   }
   return out;
+}
+
+/**
+ * Risposta "di riserva" senza intelligenza artificiale: se Lily sul VPS non
+ * risponde, Andrea riceve comunque la cosa che conta (chi aspetta una risposta).
+ */
+export function riassuntoSenzaAi(voci: VoceBriefing[]): string {
+  const aspettano = voci.filter((v) => v.aspettaRisposta);
+  const nonLette = voci.filter((v) => v.nonLetta && !v.aspettaRisposta);
+  const righe = ["Andrea, ecco la Inbox delle ultime 72 ore 👇", ""];
+  if (!aspettano.length) righe.push("✅ Nessun cliente aspetta una tua risposta.");
+  else {
+    righe.push(`⏳ Aspettano una risposta: ${aspettano.length}`);
+    for (const v of aspettano.slice().reverse().slice(0, 12)) {
+      righe.push("", `${v.canale} · 👤 ${v.cliente} · ${v.quando}`, `💬 ${v.ultimoMessaggio.slice(0, 160)}`, `👉 ${v.link}`);
+    }
+  }
+  if (nonLette.length) righe.push("", `📩 Altre non lette: ${nonLette.length} (${nonLette.slice(0, 5).map((v) => v.cliente).join(", ")})`);
+  righe.push("", "(Risposta rapida: per domande più precise riprova tra poco.)");
+  return righe.join("\n");
 }
 
 /* ---------------- Telegram ---------------- */
@@ -231,7 +251,9 @@ export function registerLilyConversa(app: Express): void {
     setTimeout(() => {
       if (domande.has(d.id)) {
         domande.delete(d.id);
-        void scriviAdAndrea("⚠️ Lily non riesce a risponderti adesso (il servizio sul VPS sembra spento o occupato). Le notifiche dei clienti continuano ad arrivare normalmente. Riprova tra qualche minuto.");
+        briefingInbox()
+          .then((voci) => scriviAdAndrea(riassuntoSenzaAi(voci)))
+          .catch(() => scriviAdAndrea("Andrea, ora non riesco a leggere la Inbox. Le notifiche dei clienti arrivano comunque normalmente."));
       }
     }, ATTESA_MASSIMA_MS).unref?.();
   });
