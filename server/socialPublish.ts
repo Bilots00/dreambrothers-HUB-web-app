@@ -450,6 +450,48 @@ export async function controllaTokenInstagram(graph: GraphClient): Promise<Stato
   return s;
 }
 
+/**
+ * Token di tipo Facebook ("EAA..."): e' quello che la dashboard da' con
+ * l'accesso unificato (utente di sistema dell'app). graph.instagram.com non lo
+ * legge ("Cannot parse access token"): va su graph.facebook.com, con l'id
+ * dell'account Instagram (l'utente di sistema non ha un /me Instagram).
+ */
+export function eTokenFacebook(token: string): boolean {
+  return /^EAA/.test(token.trim());
+}
+
+export function hostPerToken(token: string): string {
+  return eTokenFacebook(token) ? "graph.facebook.com" : IG_HOST;
+}
+
+/** Controllo del token di tipo Facebook: vede l'account Instagram? Puo' pubblicare? */
+export async function controllaTokenInstagramFb(graph: GraphClient, igUserId: string | null): Promise<StatoInstagram> {
+  const s: StatoInstagram = { valido: false, igUserId, igUsername: null, permessiMancanti: [], problemi: [] };
+  if (!igUserId) {
+    s.problemi.push("Manca META_IG_USER_ID nelle variabili Railway: con un token di tipo Facebook (EAA...) l'Hub non ricava da solo l'account Instagram.");
+    return s;
+  }
+  try {
+    const ig = await graph.get<{ id?: string; username?: string }>(`/${igUserId}`, { fields: "id,username" });
+    s.valido = true;
+    s.igUsername = ig.username ?? null;
+  } catch (e) {
+    s.problemi.push(e instanceof Error ? e.message : String(e));
+    return s;
+  }
+  try {
+    await graph.get(`/${igUserId}/content_publishing_limit`, { fields: "quota_usage" });
+  } catch (e) {
+    if (e instanceof ErrorePubblicazione && (e.codiceMeta === 10 || e.codiceMeta === 200)) {
+      s.permessiMancanti.push("instagram_content_publish");
+      s.problemi.push("Il token non ha il permesso di pubblicare (instagram_content_publish).");
+    } else {
+      s.problemi.push(`Non riesco a leggere il limite di pubblicazione: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  return s;
+}
+
 /** Rinnova il token Instagram: nuovo token valido altri 60 giorni. */
 export async function rinnovaTokenInstagram(
   token: string,

@@ -24,7 +24,8 @@ import { sql } from "drizzle-orm";
 import { getDb, getSocialDraftById, getSocialDraftAssets } from "./db";
 import { basePubblica } from "./artworkLink";
 import {
-  createGraphClient, controllaToken, controllaTokenInstagram, rinnovaTokenInstagram, IG_HOST,
+  createGraphClient, controllaToken, controllaTokenInstagram, controllaTokenInstagramFb, rinnovaTokenInstagram, IG_HOST,
+  eTokenFacebook, hostPerToken,
   pubblicaInstagram, pubblicaFacebook, ErrorePubblicazione,
   type EsitoPubblicazione, type GraphClient, type MediaPubblico, type PostDaPubblicare, type StatoToken,
 } from "./socialPublish";
@@ -227,6 +228,8 @@ export async function rinnovaTokenSeServe(
 ): Promise<"rinnovato" | "non-serve" | "spento"> {
   const env = tokenInstagramEnv();
   if (!env) return "spento";
+  // Token di utente di sistema (EAA...): non si rinnova con ig_refresh_token.
+  if (eTokenFacebook(env)) return "non-serve";
   const ora = deps.ora?.() ?? Date.now();
   const riga = await rigaToken();
   const decisione = decisioneRinnovo(env, riga, ora);
@@ -276,7 +279,9 @@ export async function statoToken(forza = false): Promise<StatoToken> {
   let stato: StatoToken;
 
   if (igToken) {
-    const ig = await controllaTokenInstagram(createGraphClient(igToken, { host: IG_HOST }));
+    const ig = eTokenFacebook(igToken)
+      ? await controllaTokenInstagramFb(createGraphClient(igToken), (process.env.META_IG_USER_ID || "").trim() || null)
+      : await controllaTokenInstagram(createGraphClient(igToken, { host: IG_HOST }));
     const riga = await rigaToken().catch(() => null);
     stato = {
       configurato: true, valido: ig.valido, pagina: null, pageId: null,
@@ -449,6 +454,9 @@ let igDaLogin: { token: string; igUserId: string } | null = null;
 async function igIdDaLogin(graph: GraphClient, token: string): Promise<string> {
   const daEnv = (process.env.META_IG_USER_ID || "").trim();
   if (daEnv) return daEnv;
+  if (eTokenFacebook(token)) {
+    throw new ErrorePubblicazione("Manca META_IG_USER_ID nelle variabili Railway (serve con il token di tipo Facebook EAA...).", true);
+  }
   if (igDaLogin?.token === token) return igDaLogin.igUserId;
   const me = await graph.get<{ user_id?: string; id?: string }>("/me", { fields: "user_id" });
   const id = me.user_id ?? me.id;
@@ -474,7 +482,7 @@ export async function pubblicaBozza(id: number): Promise<EsitoPubblicazione> {
     // Prima strada: Instagram Login, senza Pagina Facebook.
     const igToken = await tokenInstagramAttuale();
     if (igToken) {
-      const graph = createGraphClient(igToken, { host: IG_HOST });
+      const graph = createGraphClient(igToken, { host: hostPerToken(igToken) });
       return pubblicaInstagram(graph, await igIdDaLogin(graph, igToken), post);
     }
     // Seconda strada: Instagram collegato a una Pagina.

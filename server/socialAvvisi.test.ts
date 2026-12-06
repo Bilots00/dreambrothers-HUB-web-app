@@ -65,7 +65,8 @@ describe("avvisi Telegram della pubblicazione social", () => {
 
   it("problemaInstagram: token non valido", () => {
     const t = problemaInstagram(statoOk({ valido: false, problemi: ["Error validating access token"] }));
-    expect(t).toContain("@dreambrothers_");
+    expect(t).toContain("su @dreambrothers_");
+    expect(problemaInstagram(statoOk({ valido: false, igUsername: null }))).toContain("sul profilo Instagram");
     expect(t).toContain("Error validating access token");
     expect(t).toContain("META_IG_ACCESS_TOKEN");
   });
