@@ -10,7 +10,8 @@ import { riprendiWallartAuto } from "../productArtistApprovals";
 import { sincronizzaChargebacks } from "../shopifyChargebacks";
 import { giroWatchdog } from "../careWatchdog";
 import { runNightlyBatch, resumeQueueOnBoot } from "../music/service";
-import { eseguiCicloPubblicazione, pubblicazioneAttiva, rinnovaTokenSeServe, tokenInstagramEnv } from "../socialPublishStore";
+import { eseguiCicloPubblicazione, pubblicazioneAttiva, rinnovaTokenSeServe, statoToken, tokenInstagramEnv } from "../socialPublishStore";
+import { avvisaSocial, problemaInstagram, testoRinnovoFallito } from "../socialAvvisi";
 
 // Scheduler in-process (il server Railway è always-on): job giornalieri a orario
 // fisso italiano, indipendenti dai bottoni della UI e dal browser aperto.
@@ -229,7 +230,17 @@ export function registerDailySchedules() {
         const r = await rinnovaTokenSeServe();
         if (r === "rinnovato") console.log("[Scheduler] instagram-token: rinnovato per altri 60 giorni");
       } catch (err) {
-        console.warn("[Scheduler] instagram-token: rinnovo fallito:", err instanceof Error ? err.message : err);
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn("[Scheduler] instagram-token: rinnovo fallito:", msg);
+        await avvisaSocial("ig-token-rinnovo", testoRinnovoFallito(msg));
+      }
+      // Controllo di ogni notte: se il token non va piu' (password cambiata,
+      // app tolta da Instagram, permesso perso), Andrea lo sa su Telegram.
+      try {
+        const problema = problemaInstagram(await statoToken(true));
+        if (problema) await avvisaSocial("ig-token-stato", problema);
+      } catch (err) {
+        console.warn("[Scheduler] instagram-token: controllo fallito:", err instanceof Error ? err.message : err);
       }
     };
     setTimeout(rinnovo, 120_000).unref?.();

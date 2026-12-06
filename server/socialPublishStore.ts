@@ -28,6 +28,7 @@ import {
   pubblicaInstagram, pubblicaFacebook, ErrorePubblicazione,
   type EsitoPubblicazione, type GraphClient, type MediaPubblico, type PostDaPubblicare, type StatoToken,
 } from "./socialPublish";
+import { avvisaSocial, testoPostNonUscito } from "./socialAvvisi";
 
 export const MAX_TENTATIVI = 3;
 export const ATTESA_TRA_TENTATIVI_MS = 10 * 60 * 1000; // 10 min dopo il 1°, 20 dopo il 2°
@@ -204,7 +205,23 @@ export async function tokenInstagramAttuale(): Promise<string | null> {
 
 let ultimoErroreRinnovo: string | null = null;
 
-/** Rinnova il token se l'ultimo rinnovo ha piu' di 7 giorni (o non c'e' mai stato). */
+const UN_GIORNO_MS = 86_400_000;
+
+/**
+ * Cosa fare col token stanotte.
+ * - "nuovo-token": su Railway c'e' un token mai visto. Meta lo rinnova solo
+ *   quando ha almeno 24 ore, quindi oggi non si tocca: si annota e il primo
+ *   rinnovo parte fra un giorno.
+ * - "rinnova": l'ultimo rinnovo ha piu' di 7 giorni.
+ * - "non-serve": rinnovato da poco.
+ */
+export function decisioneRinnovo(env: string, riga: RigaToken | null, ora: number): "nuovo-token" | "rinnova" | "non-serve" {
+  if (!riga || riga.sourceHash !== impronta(env)) return "nuovo-token";
+  if (!riga.refreshedAt) return "rinnova";
+  return ora - new Date(riga.refreshedAt).getTime() < RINNOVO_OGNI_MS ? "non-serve" : "rinnova";
+}
+
+/** Rinnova il token se l'ultimo rinnovo ha piu' di 7 giorni. Un token appena incollato aspetta un giorno. */
 export async function rinnovaTokenSeServe(
   deps: { rinnova?: typeof rinnovaTokenInstagram; ora?: () => number } = {},
 ): Promise<"rinnovato" | "non-serve" | "spento"> {
@@ -212,8 +229,19 @@ export async function rinnovaTokenSeServe(
   if (!env) return "spento";
   const ora = deps.ora?.() ?? Date.now();
   const riga = await rigaToken();
-  const daRigaGiusta = riga && riga.sourceHash === impronta(env);
-  if (daRigaGiusta && riga!.refreshedAt && ora - new Date(riga!.refreshedAt).getTime() < RINNOVO_OGNI_MS) return "non-serve";
+  const decisione = decisioneRinnovo(env, riga, ora);
+  if (decisione === "non-serve") return "non-serve";
+  if (decisione === "nuovo-token") {
+    // refreshedAt finto "6 giorni fa": il primo rinnovo parte fra 24 ore,
+    // quando Meta lo accetta. Scadenza stimata: 60 giorni da oggi.
+    await esegui(sql`INSERT INTO social_tokens (name, token, sourceHash, expiresAt, refreshedAt)
+      VALUES ('instagram', ${env}, ${impronta(env)}, ${new Date(ora + 60 * UN_GIORNO_MS)}, ${new Date(ora - RINNOVO_OGNI_MS + UN_GIORNO_MS)})
+      ON DUPLICATE KEY UPDATE token = VALUES(token), sourceHash = VALUES(sourceHash),
+        expiresAt = VALUES(expiresAt), refreshedAt = VALUES(refreshedAt)`);
+    ultimoErroreRinnovo = null;
+    cacheStato = null;
+    return "non-serve";
+  }
   try {
     const nuovo = await (deps.rinnova ?? rinnovaTokenInstagram)(scegliToken(env, riga));
     await esegui(sql`INSERT INTO social_tokens (name, token, sourceHash, expiresAt, refreshedAt)
@@ -481,6 +509,8 @@ export interface DepsCiclo {
   pubblica(id: number): Promise<EsitoPubblicazione>;
   segnaPubblicata(id: number, esito: EsitoPubblicazione): Promise<void>;
   segnaErrore(id: number, messaggio: string, tentativi: number): Promise<void>;
+  /** Avviso su Telegram quando una bozza non uscira' piu' da sola. */
+  avvisa?(id: number, platform: string, messaggio: string): Promise<unknown>;
   log?(msg: string): void;
 }
 
@@ -503,7 +533,9 @@ export async function cicloPubblicazione(deps: DepsCiclo): Promise<EsitoCiclo> {
     // Il post potrebbe essere uscito: non si riprova da soli.
     if (b.publishingStartedAt) {
       if (ora.getTime() - new Date(b.publishingStartedAt).getTime() > PRENOTAZIONE_SCADUTA_MS) {
-        await deps.segnaErrore(b.id, "Pubblicazione interrotta a meta' (riavvio del server): controlla il profilo, poi ripianifica se il post non c'e'.", MAX_TENTATIVI);
+        const msgInterrotta = "Pubblicazione interrotta a meta' (riavvio del server): controlla il profilo, poi ripianifica se il post non c'e'.";
+        await deps.segnaErrore(b.id, msgInterrotta, MAX_TENTATIVI);
+        await deps.avvisa?.(b.id, b.platform, msgInterrotta)?.catch(() => {});
         esito.fallite.push(b.id);
       } else {
         esito.saltate.push(b.id);
@@ -531,6 +563,7 @@ export async function cicloPubblicazione(deps: DepsCiclo): Promise<EsitoCiclo> {
       let msg = e instanceof Error ? e.message : String(e);
       if (tentativi >= MAX_TENTATIVI && !definitivo) msg = `${msg} — fermata dopo ${MAX_TENTATIVI} tentativi.`;
       await deps.segnaErrore(b.id, msg.slice(0, 1000), tentativi);
+      if (tentativi >= MAX_TENTATIVI) await deps.avvisa?.(b.id, b.platform, msg.slice(0, 500))?.catch(() => {});
       esito.fallite.push(b.id);
       log(`bozza ${b.id} (${b.platform}) tentativo ${tentativi}/${MAX_TENTATIVI} fallito: ${msg}`);
     }
@@ -568,6 +601,7 @@ export function depsReali(): DepsCiclo {
       await esegui(sql`UPDATE social_drafts SET publishError = ${messaggio}, publishAttempts = ${tentativi},
         publishingStartedAt = NULL WHERE id = ${id}`);
     },
+    avvisa: (id, platform, messaggio) => avvisaSocial(`bozza-${id}`, testoPostNonUscito(id, platform, messaggio)),
     log: (m) => console.log(`[Scheduler] social-publish: ${m}`),
   };
 }
