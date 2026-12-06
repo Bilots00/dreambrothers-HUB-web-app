@@ -452,6 +452,44 @@ export async function recordChatAutoReply(params: {
   return Number((r as unknown as { insertId: number }[])[0].insertId);
 }
 
+/** Testo per riconoscere la stessa risposta salvata due volte (web app + Posta inviata). */
+export function impronta(testo: string): string {
+  return testo.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().slice(0, 160);
+}
+
+/**
+ * Una mail che NOI abbiamo mandato al cliente da info@ (letta dalla Posta inviata
+ * sul VPS): entra nel thread come risposta inviata, alla sua ora vera, cosi' la
+ * conversazione si legge tutta come su Etsy. Se la stessa risposta c'e' gia'
+ * (mandata dalla web app) non la duplica.
+ */
+export async function recordSentEmail(p: { conversationId: number; text: string; sentAt: Date }): Promise<{ messageId: number | null; duplicato: boolean }> {
+  const db = await getDb();
+  if (!db) throw new Error("DB not available");
+  const messaggi = await db.select().from(csMessages).where(eq(csMessages.conversationId, p.conversationId));
+  const imp = impronta(p.text);
+  if (imp && messaggi.some((m) => m.direction === "out" && m.sender !== "ai" && impronta(m.text) === imp)) {
+    return { messageId: null, duplicato: true };
+  }
+  // I messaggi del cliente arrivati PRIMA di questa mail hanno avuto risposta.
+  for (const m of messaggi) {
+    if (m.direction === "in" && m.status === "new" && m.createdAt && new Date(m.createdAt) <= p.sentAt) {
+      await db.update(csMessages).set({ status: "handled", handledBy: "human", handledAt: p.sentAt }).where(eq(csMessages.id, m.id));
+    }
+  }
+  const r = await db.insert(csMessages).values({
+    conversationId: p.conversationId, direction: "out", sender: "human", text: p.text,
+    status: "handled", handledBy: "human", createdAt: p.sentAt, handledAt: p.sentAt,
+  });
+  const ultimoCliente = messaggi.filter((m) => m.direction === "in").map((m) => new Date(m.createdAt).getTime()).sort((a, b) => b - a)[0] ?? 0;
+  if (p.sentAt.getTime() >= ultimoCliente) {
+    // L'ultima parola e' nostra: niente piu' "Da rivedere" su questa conversazione.
+    await db.update(csConversations).set({ status: "ai_handled", flagReason: null, unread: false, lastMessageAt: p.sentAt })
+      .where(eq(csConversations.id, p.conversationId));
+  }
+  return { messageId: Number((r as unknown as { insertId: number }[])[0].insertId), duplicato: false };
+}
+
 export async function deleteCsConversation(id: number): Promise<void> {
   const db = await getDb();
   if (!db) return;

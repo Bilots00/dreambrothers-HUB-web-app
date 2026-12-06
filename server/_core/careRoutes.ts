@@ -11,6 +11,8 @@ import {
   deleteCsConversation,
   getCsMessagesForConversation,
   updateCsConversation,
+  getCsConversationByHandle,
+  recordSentEmail,
 } from "../db";
 import { classifica, estraiDalModuloShopify, testoNotifica } from "../careClienti";
 import { avvisaSuTelegram, shopify } from "../shopifyChargebacks";
@@ -116,6 +118,33 @@ export function registerCareRoutes(app: Express) {
     } catch (err) {
       console.warn("[care/ingest] error:", err);
       res.status(500).json({ error: "ingest failed" });
+    }
+  });
+
+  // VPS (care-mail) -> una mail che abbiamo MANDATO noi da info@ (Posta inviata).
+  // Va nel thread del cliente come risposta inviata; se il cliente non ha una
+  // conversazione in Inbox (fornitori, fisco...) si ignora.
+  app.post("/api/care/ingest-sent", async (req: Request, res: Response) => {
+    if (!checkSecret(req, res)) return;
+    try {
+      const { to, text, sentAt } = (req.body ?? {}) as Record<string, unknown>;
+      const destinatario = String(to ?? "").trim().toLowerCase();
+      const testo = String(text ?? "").trim().slice(0, 8000);
+      const quando = new Date(String(sentAt ?? ""));
+      if (!destinatario || !testo || isNaN(quando.getTime())) {
+        res.status(400).json({ error: "to, text e sentAt richiesti" });
+        return;
+      }
+      const convo = await getCsConversationByHandle("email", destinatario);
+      if (!convo) {
+        res.json({ success: true, saltata: "nessuna conversazione con questo cliente" });
+        return;
+      }
+      const r = await recordSentEmail({ conversationId: convo.id, text: testo, sentAt: quando });
+      res.json({ success: true, conversationId: convo.id, ...r });
+    } catch (err) {
+      console.warn("[care/ingest-sent] error:", err);
+      res.status(500).json({ error: "ingest-sent failed" });
     }
   });
 
