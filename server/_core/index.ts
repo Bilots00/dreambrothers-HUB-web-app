@@ -9,6 +9,7 @@ import { registerCareRoutes } from "./careRoutes";
 import { registerChatRoutes } from "./chatRoutes";
 import { registerLilyConversa } from "../lilyConversa";
 import { registerSocialRoutes } from "./socialRoutes";
+import { registerSocialMediaRoute } from "../socialPublishStore";
 import { registerVideoRoutes } from "./videoRoutes";
 import { registerClaudeRoutes } from "./claudeRoutes";
 import { registerDreamMapRoutes } from "./dreammapRoutes";
@@ -691,6 +692,7 @@ async function startServer() {
   registerLilyConversa(app); // 04/12/2026: Andrea parla con Lily su Telegram
   registerChatRoutes(app); // 02/12/2026: la live chat del sito al posto di Tidio (client/public/chat-widget.js)
   registerSocialRoutes(app);
+  registerSocialMediaRoute(app);
   registerVideoRoutes(app);
   registerClaudeRoutes(app);
   registerMusicRoutes(app);
