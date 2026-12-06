@@ -439,6 +439,31 @@ export function registerReviewsRoutes(app: Express) {
     }
   });
 
+  /* Risposte in attesa con i loro link (se un messaggio Telegram si perde). Chiave: x-care-secret, oppure
+     x-reviews-key = firma di "list-pending" (si calcola solo conoscendo il token Admin). */
+  app.get(`${BASE}/pending`, async (req: Request, res: Response) => {
+    const care = process.env.CARE_WEBHOOK_SECRET;
+    const okCare = !!care && req.headers["x-care-secret"] === care;
+    if (!okCare && !sigOk("list-pending", req.headers["x-reviews-key"])) { fail(res, "unauthorized", 401); return; }
+    try {
+      const d = await db();
+      const rows = rowsOf(await d.execute(sql`SELECT id, reviewHandle, author, email, text, locale, createdAt FROM review_replies_pending
+        WHERE status = 'pending' ORDER BY createdAt DESC LIMIT 200`));
+      const base = `${publicBase(req)}${BASE}/reply/decide`;
+      res.json({
+        success: true,
+        pending: rows.map((r: any) => ({
+          ...r,
+          approve: `${base}?id=${r.id}&a=approve&s=${sign("approve:" + r.id)}`,
+          reject: `${base}?id=${r.id}&a=reject&s=${sign("reject:" + r.id)}`,
+        })),
+      });
+    } catch (e: any) {
+      console.error("[reviews] pending:", e?.message || e);
+      fail(res, "server_error", 500);
+    }
+  });
+
   app.get(`${BASE}/moderate`, async (req: Request, res: Response) => {
     const id = String(req.query.id || "");
     const a = req.query.a === "publish" ? "publish" : req.query.a === "delete" ? "delete" : "";
