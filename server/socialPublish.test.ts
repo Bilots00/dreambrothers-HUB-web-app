@@ -498,6 +498,42 @@ describe("Instagram con Instagram Login (senza Pagina)", () => {
     expect(s.permessiMancanti).toEqual(["instagram_business_content_publish"]);
   });
 
+  it("token EAA (accesso unificato, utente di sistema) va su graph.facebook.com", async () => {
+    const { eTokenFacebook, hostPerToken } = await import("./socialPublish");
+    expect(eTokenFacebook("EAAfXYZ")).toBe(true);
+    expect(hostPerToken("EAAfXYZ")).toBe("graph.facebook.com");
+    expect(eTokenFacebook("IGAAxyz")).toBe(false);
+    expect(hostPerToken("IGAAxyz")).toBe("graph.instagram.com");
+  });
+
+  it("controllaTokenInstagramFb: legge l'account dall'id e controlla il permesso", async () => {
+    const { controllaTokenInstagramFb } = await import("./socialPublish");
+    const { graph, chiamate } = grafoFinto((m, path) => path === "/1784"
+      ? { id: "1784", username: "dreambrothers_" }
+      : { data: [{ quota_usage: 0 }] });
+    const s = await controllaTokenInstagramFb(graph, "1784");
+    expect(s).toEqual({ valido: true, igUserId: "1784", igUsername: "dreambrothers_", permessiMancanti: [], problemi: [] });
+    expect(chiamate.map((c) => c.path)).toEqual(["/1784", "/1784/content_publishing_limit"]);
+  });
+
+  it("controllaTokenInstagramFb: senza META_IG_USER_ID lo dice chiaro", async () => {
+    const { controllaTokenInstagramFb } = await import("./socialPublish");
+    const { graph, chiamate } = grafoFinto(() => ({}));
+    const s = await controllaTokenInstagramFb(graph, null);
+    expect(s.valido).toBe(false);
+    expect(s.problemi[0]).toMatch(/META_IG_USER_ID/);
+    expect(chiamate).toHaveLength(0);
+  });
+
+  it("controllaTokenInstagramFb: permesso di pubblicare mancante", async () => {
+    const { controllaTokenInstagramFb } = await import("./socialPublish");
+    const { graph } = grafoFinto((m, path) => {
+      if (path === "/1784") return { id: "1784", username: "x" };
+      throw new ErrorePubblicazione("Meta 10: permission", true, 10);
+    });
+    expect((await controllaTokenInstagramFb(graph, "1784")).permessiMancanti).toEqual(["instagram_content_publish"]);
+  });
+
   it("controllaTokenInstagram: account personale = problema chiaro", async () => {
     const { controllaTokenInstagram } = await import("./socialPublish");
     const { graph } = grafoFinto((m, path) => path === "/me" ? { user_id: "1", username: "x", account_type: "PERSONAL" } : {});

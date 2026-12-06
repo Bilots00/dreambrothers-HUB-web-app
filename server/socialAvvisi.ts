@@ -78,22 +78,23 @@ export async function avvisaSocial(
  */
 export function problemaInstagram(stato: StatoToken, ora = Date.now()): string | null {
   if (stato.modo !== "instagram-login") return null;
-  const handle = stato.igUsername ? `@${stato.igUsername}` : "il profilo Instagram";
+  const su = stato.igUsername ? `su @${stato.igUsername}` : "sul profilo Instagram";
+  const di = stato.igUsername ? `di @${stato.igUsername}` : "del profilo Instagram";
   const rigenera =
     `Rigenera il token qui (riga del profilo, "Genera token"):\n${LINK_TOKEN}\n` +
     "poi incollalo su Railway nella variabile META_IG_ACCESS_TOKEN.";
   if (!stato.valido) {
     const motivo = stato.problemi[0] ? `\nMotivo: ${stato.problemi[0]}` : "";
-    return `Instagram: l'Hub non riesce piu' a pubblicare su ${handle}. Il token non funziona.${motivo}\n\n${rigenera}`;
+    return `Instagram: l'Hub non riesce piu' a pubblicare ${su}. Il token non funziona.${motivo}\n\n${rigenera}`;
   }
   if (stato.permessiMancanti.length) {
-    return `Instagram: il token di ${handle} non ha il permesso di pubblicare (${stato.permessiMancanti.join(", ")}).\n\n${rigenera}`;
+    return `Instagram: il token ${di} non ha il permesso di pubblicare (${stato.permessiMancanti.join(", ")}).\n\n${rigenera}`;
   }
   if (stato.scadeIl) {
     const resta = new Date(stato.scadeIl).getTime() - ora;
     if (resta < PREAVVISO_SCADENZA_MS) {
       const giorni = Math.max(0, Math.ceil(resta / UN_GIORNO_MS));
-      return `Instagram: il token di ${handle} scade fra ${giorni} giorn${giorni === 1 ? "o" : "i"} e il rinnovo automatico non sta funzionando.\n\n${rigenera}`;
+      return `Instagram: il token ${di} scade fra ${giorni} giorn${giorni === 1 ? "o" : "i"} e il rinnovo automatico non sta funzionando.\n\n${rigenera}`;
     }
   }
   return null;
