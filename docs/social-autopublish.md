@@ -54,6 +54,17 @@ Si ferma subito, senza riprovare, quando riprovare non serve: permesso mancante,
 
 Se il server si riavvia proprio mentre pubblica, l'Hub **non riprova da solo** per non fare un doppione: guarda il profilo, e ripianifica solo se il post non c'è.
 
+### Avvisi su Telegram
+
+L'Hub ti scrive su Telegram quando:
+- una bozza **non uscirà più da sola** (errore definitivo, 3 tentativi falliti, riavvio a metà);
+- il **token non funziona più** (password di Instagram cambiata, app tolta da Instagram, permesso perso). Il controllo gira ogni notte alle 04:10;
+- il **rinnovo automatico** del token non riesce, o la scadenza è a meno di 10 giorni.
+
+Lo stesso avviso non si ripete prima di 24 ore. Scrive col bot del social media manager se su Railway ci sono `SMM_TELEGRAM_BOT_TOKEN` e `TELEGRAM_OWNER_ID`, altrimenti col bot dell'Hub (`TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`).
+
+Un token appena incollato non si rinnova subito: Meta lo accetta solo quando ha almeno 24 ore, quindi il primo rinnovo parte il giorno dopo.
+
 ---
 
 ## 📐 Cosa pubblica e come
