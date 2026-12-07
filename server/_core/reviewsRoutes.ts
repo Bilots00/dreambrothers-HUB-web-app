@@ -3,6 +3,7 @@ import express from "express";
 import crypto from "crypto";
 import { sql } from "drizzle-orm";
 import { getDb } from "../db";
+import { loadReviews, loadProducts, buildFeed, feedOptionsFromEnv, recomputeRatings, type FeedStats, type Override } from "./reviewsFeed";
 
 /* DreamBrothers — scritture della sezione Recensioni del tema (sections/db-reviews.liquid + assets/db-reviews.js).
  *
@@ -14,6 +15,10 @@ import { getDb } from "../db";
  * - POST /reply    -> NON si pubblica: resta in tabella, Telegram con link firmati Approva / Scarta;
  *                     approvando si aggiunge {"id","author","text","date","brand":false} al campo json "replies".
  * - POST /vote     -> arriva come text/plain da navigator.sendBeacon; +1 su helpful_yes, una volta per visitatore+recensione.
+ * - GET  /feed.xml -> feed "Product reviews" per Google Merchant Center (stelle negli annunci Shopping), in cache 6 ore.
+ *   GET  /feed/stats -> quante recensioni sono nel feed e perche' le altre restano fuori.
+ * - Pubblica / Elimina da Telegram ricalcolano i metafield reviews.rating e reviews.rating_count del prodotto.
+ *   POST /recompute (chiave) li ricalcola per tutti i prodotti con recensioni, o per ?product=<id>.
  *
  * Le email NON vanno mai nei metaobject (sono pubblici sullo storefront): restano nella tabella privata
  * review_submissions / review_replies_pending e nel messaggio Telegram ad Andrea.
@@ -239,11 +244,98 @@ function page(res: Response, title: string, msg: string, status = 200) {
 
 const fail = (res: Response, error: string, status = 400) => res.status(status).json({ success: false, error });
 
+/* ---------- feed Merchant Center e stelle del prodotto ---------- */
+
+const FEED_TTL = 6 * 60 * 60 * 1000;
+let feedCache: { xml: string; stats: FeedStats; at: number } | null = null;
+let feedBuilding: Promise<{ xml: string; stats: FeedStats; at: number }> | null = null;
+function feed(fresh = false) {
+  if (!fresh && feedCache && Date.now() - feedCache.at < FEED_TTL) return Promise.resolve(feedCache);
+  if (!feedBuilding) {
+    feedBuilding = (async () => {
+      const reviews = await loadReviews(admin);
+      const products = await loadProducts(admin, reviews.filter((r) => r.productId).map((r) => r.productId!));
+      const built = buildFeed(reviews, products, feedOptionsFromEnv());
+      feedCache = { ...built, at: Date.now() };
+      return feedCache;
+    })().finally(() => { feedBuilding = null; });
+  }
+  return feedBuilding;
+}
+/* Chiave per le operazioni protette: x-care-secret, oppure x-reviews-key = firma di "<azione>". */
+function keyOk(req: Request, action: string): boolean {
+  const care = process.env.CARE_WEBHOOK_SECRET;
+  return (!!care && req.headers["x-care-secret"] === care) || sigOk(action, req.headers["x-reviews-key"]);
+}
+/* Prodotto della recensione (null per le domande o se non si riesce a leggerlo: la moderazione va avanti lo stesso). */
+async function productOfReview(id: string): Promise<string | null> {
+  try {
+    const d = await admin<any>(`query($id: ID!){ metaobject(id: $id){ type product: field(key: "product"){ value } } }`, { id });
+    const v = String(d?.metaobject?.product?.value || "");
+    return d?.metaobject?.type === "reviews" && /^gid:\/\/shopify\/Product\/\d+$/.test(v) ? v : null;
+  } catch (e: any) {
+    console.warn("[reviews] prodotto della recensione non letto:", e?.message || e);
+    return null;
+  }
+}
+/* Dopo Pubblica/Elimina: stelle del prodotto aggiornate e feed da rifare. Un errore qui non annulla la moderazione. */
+async function afterModeration(productId: string | null, o: Override): Promise<string> {
+  feedCache = null;
+  if (!productId) return "";
+  try {
+    const [r] = await recomputeRatings(admin, [productId], o);
+    return r ? (r.count ? ` Stelle del prodotto aggiornate: ${r.count} recensioni.` : " Il prodotto non ha piu' recensioni: stelle tolte.") : "";
+  } catch (e: any) {
+    console.error("[reviews] ricalcolo stelle:", e?.message || e);
+    return " (Stelle del prodotto non aggiornate: riprova con /recompute.)";
+  }
+}
+
 export function registerReviewsRoutes(app: Express) {
   // sendBeacon manda text/plain: lo si legge come testo e si fa il parse in bodyOf()
   app.use(BASE, cors, express.text({ type: ["text/plain", "text/*"], limit: "32kb" }));
 
-  app.get(BASE, (_req, res) => { res.json({ success: true, service: "db-reviews", endpoints: ["submit", "question", "reply", "vote"] }); });
+  app.get(BASE, (_req, res) => { res.json({ success: true, service: "db-reviews", endpoints: ["submit", "question", "reply", "vote", "feed.xml", "feed/stats"] }); });
+
+  /* ---- feed recensioni per Google Merchant Center (pubblico: nomi gia' ridotti, nessuna email) ---- */
+  app.get(`${BASE}/feed.xml`, async (req: Request, res: Response) => {
+    try {
+      const f = await feed(req.query.fresh === "1" && keyOk(req, "feed-fresh"));
+      res.setHeader("Content-Type", "application/xml; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=3600");
+      res.setHeader("Last-Modified", new Date(f.at).toUTCString());
+      res.setHeader("X-Reviews-Count", String(f.stats.included));
+      res.send(f.xml);
+    } catch (e: any) {
+      console.error("[reviews] feed:", e?.message || e);
+      res.status(503).type("text/plain").send("feed non disponibile, riprova tra poco");
+    }
+  });
+  app.get(`${BASE}/feed/stats`, async (req: Request, res: Response) => {
+    try {
+      const f = await feed(req.query.fresh === "1" && keyOk(req, "feed-fresh"));
+      res.json({ success: true, ...f.stats, minimum_google: 50, enough: f.stats.included >= 50, cached_at: new Date(f.at).toISOString() });
+    } catch (e: any) {
+      console.error("[reviews] feed stats:", e?.message || e);
+      fail(res, "server_error", 500);
+    }
+  });
+
+  /* ---- ricalcolo metafield reviews.rating / rating_count (tutti i prodotti con recensioni, o ?product=) ---- */
+  app.post(`${BASE}/recompute`, async (req: Request, res: Response) => {
+    if (!keyOk(req, "recompute")) { fail(res, "unauthorized", 401); return; }
+    try {
+      const reviews = await loadReviews(admin);
+      const one = productGid(req.query.product);
+      const ids = one ? [one] : Array.from(new Set(reviews.filter((r) => r.productId).map((r) => r.productId!)));
+      const results = await recomputeRatings(admin, ids, undefined, reviews);
+      feedCache = null;
+      res.json({ success: true, products: results.length, results });
+    } catch (e: any) {
+      console.error("[reviews] recompute:", e?.message || e);
+      fail(res, "server_error", 500);
+    }
+  });
 
   /* ---- nuova recensione ---- */
   app.post(`${BASE}/submit`, async (req: Request, res: Response) => {
@@ -469,14 +561,18 @@ export function registerReviewsRoutes(app: Express) {
     const a = req.query.a === "publish" ? "publish" : req.query.a === "delete" ? "delete" : "";
     if (!a || !/^gid:\/\/shopify\/Metaobject\/\d+$/.test(id) || !sigOk(`${a}:${id}`, req.query.s)) { page(res, "Link non valido", "Firma mancante o sbagliata.", 403); return; }
     try {
+      // il prodotto si legge prima: dopo l'eliminazione la recensione non c'e' piu'. Le domande non hanno stelle.
+      const product = await productOfReview(id);
       if (a === "publish") {
         await setStatus(id, "ACTIVE");
-        page(res, "Pubblicata ✅", "La recensione ora e' visibile sul sito.");
+        const note = await afterModeration(product, { id, status: "ACTIVE" });
+        page(res, "Pubblicata ✅", "La recensione ora e' visibile sul sito." + esc(note));
       } else {
         const d = await admin<any>(`mutation($id: ID!){ metaobjectDelete(id: $id){ deletedId userErrors { message } } }`, { id });
         const errs = d?.metaobjectDelete?.userErrors || [];
         if (errs.length) throw new Error(errs[0].message);
-        page(res, "Eliminata", "Non comparira' sul sito.");
+        const note = await afterModeration(product, { id, status: "DELETED" });
+        page(res, "Eliminata", "Non comparira' sul sito." + esc(note));
       }
     } catch (e: any) {
       console.error("[reviews] moderate:", e?.message || e);
