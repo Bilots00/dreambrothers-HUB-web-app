@@ -3,6 +3,7 @@ import express from "express";
 import crypto from "crypto";
 import { sql } from "drizzle-orm";
 import { getDb } from "../db";
+import { fillReviewTranslations, reviewTextsById, reviewsMissingTranslations, translationsEnabled, baseLang } from "./reviewsTranslate";
 
 /* DreamBrothers — scritture della sezione Recensioni del tema (sections/db-reviews.liquid + assets/db-reviews.js).
  *
@@ -14,6 +15,8 @@ import { getDb } from "../db";
  * - POST /reply    -> NON si pubblica: resta in tabella, Telegram con link firmati Approva / Scarta;
  *                     approvando si aggiunge {"id","author","text","date","brand":false} al campo json "replies".
  * - POST /vote     -> arriva come text/plain da navigator.sendBeacon; +1 su helpful_yes, una volta per visitatore+recensione.
+ * - Traduzioni (reviewsTranslate.ts): text_en / text_it si riempiono dopo /submit, di nuovo su "Pubblica" se mancano,
+ *   ogni 3 ore per le recensioni del sito rimaste senza. POST /translate-missing (chiave) le riempie a mano.
  *
  * Le email NON vanno mai nei metaobject (sono pubblici sullo storefront): restano nella tabella privata
  * review_submissions / review_replies_pending e nel messaggio Telegram ad Andrea.
@@ -239,7 +242,55 @@ function page(res: Response, title: string, msg: string, status = 200) {
 
 const fail = (res: Response, error: string, status = 400) => res.status(status).json({ success: false, error });
 
+/* ---------- traduzioni text_en / text_it ---------- */
+
+/* Su "Pubblica": riempie le traduzioni che mancano (al massimo 45 secondi). Torna la nota per la pagina. */
+async function translateBeforePublish(id: string): Promise<string> {
+  try {
+    const r = await reviewTextsById(admin, id);
+    if (!r) return ""; // non e' una recensione (le domande non hanno traduzioni)
+    const lavoro = fillReviewTranslations(id, r, { update: updateFields });
+    const tempo = new Promise<null>((ok) => setTimeout(() => ok(null), 45000).unref?.());
+    const f = await Promise.race([lavoro, tempo]);
+    if (!f) return " Traduzione ancora in corso: si salva da sola appena pronta.";
+    if (f.failed.length) return ` Traduzione non riuscita (${f.failed.join(", ")}): si riprova da sola entro 3 ore.`;
+    return f.filled.length ? ` Traduzioni aggiunte: ${f.filled.join(", ")}.` : "";
+  } catch (e: any) {
+    console.warn("[reviews] traduzioni prima di pubblicare:", e?.message || e);
+    return " Traduzione non controllata: si riprova da sola entro 3 ore.";
+  }
+}
+
+/* Riempie le traduzioni mancanti. sources vuoto = tutte le fonti. Una alla volta, al massimo `limit`. */
+async function translateMissing(sources: string[], limit: number, dry = false) {
+  const todo = await reviewsMissingTranslations(admin, sources);
+  const results: any[] = [];
+  for (const r of todo.slice(0, limit)) {
+    if (dry) { results.push({ id: r.id, source: r.source, language: r.language, status: r.status }); continue; }
+    const f = await fillReviewTranslations(r.id, r, { update: updateFields });
+    results.push({ id: r.id, source: r.source, language: baseLang(r.language), filled: f.filled, failed: f.failed, errors: f.errors.slice(0, 3) });
+  }
+  return { missing: todo.length, processed: results.length, results };
+}
+
+let translateTimer: ReturnType<typeof setInterval> | null = null;
+function startTranslateRetry() {
+  if (translateTimer || process.env.NODE_ENV === "test" || !translationsEnabled()) return;
+  const giro = async () => {
+    try {
+      const r = await translateMissing(["Sito"], 10);
+      if (r.processed) console.log(`[reviews] giro traduzioni: ${r.processed} recensioni del sito toccate, ${r.missing} senza traduzione prima del giro`);
+    } catch (e: any) {
+      console.warn("[reviews] giro traduzioni fallito:", e?.message || e);
+    }
+  };
+  setTimeout(giro, 5 * 60 * 1000).unref?.();
+  translateTimer = setInterval(giro, 3 * 60 * 60 * 1000);
+  translateTimer.unref?.();
+}
+
 export function registerReviewsRoutes(app: Express) {
+  startTranslateRetry();
   // sendBeacon manda text/plain: lo si legge come testo e si fa il parse in bodyOf()
   app.use(BASE, cors, express.text({ type: ["text/plain", "text/*"], limit: "32kb" }));
 
@@ -289,6 +340,8 @@ export function registerReviewsRoutes(app: Express) {
         [{ text: "✅ Pubblica", url: pub }, { text: "🗑 Elimina", url: del }, { text: "Apri in admin", url: adminUrl("reviews", mo.id) }],
       );
       res.json({ success: true });
+      // dopo la risposta: il cliente non aspetta la traduzione. Se non riesce, ci riprova "Pubblica" o il giro delle 3 ore.
+      void fillReviewTranslations(mo.id, { text, language: locale }, { update: updateFields });
     } catch (e: any) {
       console.error("[reviews] submit:", e?.message || e);
       fail(res, "server_error", 500);
@@ -464,14 +517,34 @@ export function registerReviewsRoutes(app: Express) {
     }
   });
 
+  /* Traduzioni mancanti a mano. Chiave: x-care-secret, oppure x-reviews-key = firma di "translate-missing".
+     Di serie solo le recensioni del sito (source "Sito"); ?all=1 tutte le fonti; ?dry=1 elenca senza tradurre;
+     ?limit=N (massimo 50, di serie 25). */
+  app.post(`${BASE}/translate-missing`, async (req: Request, res: Response) => {
+    const care = process.env.CARE_WEBHOOK_SECRET;
+    const okCare = !!care && req.headers["x-care-secret"] === care;
+    if (!okCare && !sigOk("translate-missing", req.headers["x-reviews-key"])) { fail(res, "unauthorized", 401); return; }
+    const dry = req.query.dry === "1";
+    if (!dry && !translationsEnabled()) { fail(res, "translations_disabled", 503); return; }
+    try {
+      const limit = Math.min(50, Math.max(1, parseInt(String(req.query.limit || "25"), 10) || 25));
+      res.json({ success: true, dry, ...(await translateMissing(req.query.all === "1" ? [] : ["Sito"], limit, dry)) });
+    } catch (e: any) {
+      console.error("[reviews] translate-missing:", e?.message || e);
+      fail(res, "server_error", 500);
+    }
+  });
+
   app.get(`${BASE}/moderate`, async (req: Request, res: Response) => {
     const id = String(req.query.id || "");
     const a = req.query.a === "publish" ? "publish" : req.query.a === "delete" ? "delete" : "";
     if (!a || !/^gid:\/\/shopify\/Metaobject\/\d+$/.test(id) || !sigOk(`${a}:${id}`, req.query.s)) { page(res, "Link non valido", "Firma mancante o sbagliata.", 403); return; }
     try {
       if (a === "publish") {
+        // prima le traduzioni che mancano, cosi' la recensione esce gia' nella lingua del visitatore. Non blocca mai la pubblicazione.
+        const note = await translateBeforePublish(id);
         await setStatus(id, "ACTIVE");
-        page(res, "Pubblicata ✅", "La recensione ora e' visibile sul sito.");
+        page(res, "Pubblicata ✅", "La recensione ora e' visibile sul sito." + esc(note));
       } else {
         const d = await admin<any>(`mutation($id: ID!){ metaobjectDelete(id: $id){ deletedId userErrors { message } } }`, { id });
         const errs = d?.metaobjectDelete?.userErrors || [];
