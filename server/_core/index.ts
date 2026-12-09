@@ -41,6 +41,7 @@ import { registerDreamMapTrascriviRoutes } from "./dreammapTrascrivi";
 import { registerDreamMapUnsplashRoutes } from "./dreammapUnsplash";
 import { registerDreamMapRitrattoRoutes } from "./dreammapRitratto";
 import { registerDreamteamRoutes } from "./dreamteamRoutes";
+import { registerInstagramStatsRoute } from "../instagramStats";
 import { registerWatchlistRoutes } from "./watchlistRoutes";
 import { registerImageProxy } from "./imageProxy";
 import { registerProvaApkRoutes } from "./provaApk";
@@ -741,6 +742,7 @@ async function startServer() {
   registerTeeAiRoutes(app);         // Tee Studio: genera il design con l'AI (PNG trasparenti)
   registerTeeStudioOrderRoutes(app); // Tee Studio: ordini delle magliette personalizzate -> Printify
   registerDreamteamRoutes(app);
+  registerInstagramStatsRoute(app);
   // tRPC API
   app.use(
     "/api/trpc",
