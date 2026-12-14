@@ -18,7 +18,7 @@ import {
   getCopyGenerationsByUserId, insertCopyGeneration, updateCopyGenerationSelection,
   getTrackingConfigByAccount, upsertTrackingConfig,
   getAllUserSettings, upsertUserSetting,
-  getCsConversationsForUser, getCsMessagesForConversation, recordCsReply, updateCsConversation, getCsConversationById,
+  getCsConversationsForUser, getCsMessagesForConversation, recordCsReply, EMAIL_DA_INVIARE, updateCsConversation, getCsConversationById,
   getSocialChatMessages, insertSocialChatMessage, getSocialDraftsForUser, getSocialDraftById, getSocialDraftAssets, updateSocialDraft, deleteSocialDraft,
   createClaudeSession, getClaudeSessionById, getClaudeSessions, getClaudeSessionMessages,
   insertClaudeMessage, updateClaudeSession, deleteClaudeSession,
@@ -1830,6 +1830,11 @@ DELIVERABLE: mantieni il FORMATO/struttura che fa funzionare il contenuto (hook 
         // Live chat del sito: nessun webhook. La risposta salvata qui sotto (sender
         // "human") e' quella che il widget mostra al cliente al prossimo polling.
         sent = true;
+      } else if (convo?.channel === "email") {
+        // Email: la spedisce il VPS da info@ (Microsoft Graph) entro ~2 minuti.
+        // n8n non c'entra piu': il suo SMTP verso Microsoft si blocca (12/12/2026).
+        await recordCsReply({ conversationId: input.conversationId, text: input.text, sender: "human", handledBy: "human", reason: EMAIL_DA_INVIARE });
+        return { success: true, sent: true } as const;
       } else if (convo) {
         const sendUrl = process.env.CS_SEND_URL || "https://primary-production-19a9c.up.railway.app/webhook/cs-send-db";
         try {

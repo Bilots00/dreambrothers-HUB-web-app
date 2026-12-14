@@ -468,7 +468,9 @@ export async function recordSentEmail(p: { conversationId: number; text: string;
   if (!db) throw new Error("DB not available");
   const messaggi = await db.select().from(csMessages).where(eq(csMessages.conversationId, p.conversationId));
   const imp = impronta(p.text);
-  if (imp && messaggi.some((m) => m.direction === "out" && m.sender !== "ai" && impronta(m.text) === imp)) {
+  // Anche le risposte di Lily in autopilota (sender "ai") contano: le bozze no, perche'
+  // iniziano con "[BOZZA DA RIVEDERE" e hanno quindi un'impronta diversa.
+  if (imp && messaggi.some((m) => m.direction === "out" && impronta(m.text) === imp)) {
     return { messageId: null, duplicato: true };
   }
   // I messaggi del cliente arrivati PRIMA di questa mail hanno avuto risposta.
@@ -488,6 +490,33 @@ export async function recordSentEmail(p: { conversationId: number; text: string;
       .where(eq(csConversations.id, p.conversationId));
   }
   return { messageId: Number((r as unknown as { insertId: number }[])[0].insertId), duplicato: false };
+}
+
+/**
+ * Posta in uscita: le risposte email scritte in web app. Dal 14/12/2026 non partono
+ * piu' da n8n (il suo SMTP verso Microsoft si blocca): le spedisce il VPS da
+ * info@ via Microsoft Graph. Il segno e' nel campo reason del messaggio, cosi' un
+ * riavvio della web app non perde niente.
+ */
+export const EMAIL_DA_INVIARE = "email:da_inviare";
+
+export async function emailInUscita(limite = 20) {
+  const db = await getDb();
+  if (!db) return [];
+  return db.select({
+    id: csMessages.id, text: csMessages.text, to: csConversations.customerHandle,
+    conversationId: csConversations.id,
+  }).from(csMessages)
+    .innerJoin(csConversations, eq(csMessages.conversationId, csConversations.id))
+    .where(and(eq(csMessages.reason, EMAIL_DA_INVIARE), eq(csMessages.direction, "out")))
+    .orderBy(asc(csMessages.id)).limit(limite);
+}
+
+export async function segnaEmailUscita(id: number, ok: boolean): Promise<void> {
+  const db = await getDb();
+  if (!db) return;
+  await db.update(csMessages).set({ reason: ok ? "email:inviata" : "email:fallita" })
+    .where(and(eq(csMessages.id, id), eq(csMessages.reason, EMAIL_DA_INVIARE)));
 }
 
 export async function deleteCsConversation(id: number): Promise<void> {

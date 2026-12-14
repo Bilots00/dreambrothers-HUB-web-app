@@ -212,3 +212,13 @@ describe("live chat Tidio", () => {
     expect(classifica({ channel: "email", handle: "noreply@tidiomail.com", testo: "Hai un nuovo messaggio" }).cliente).toBe(true);
   });
 });
+
+describe("rumore 14/12/2026", () => {
+  it("DeepL e Amazon non sono clienti", () => {
+    expect(classifica({ channel: "email", handle: "learn@deepl.com", testo: "Ciao Andrea! Hai già tradotto 0 caratteri." }).cliente).toBe(false);
+    expect(classifica({ channel: "email", handle: "promotion-it@amazon.it", testo: "Offerte per te" }).cliente).toBe(false);
+  });
+  it("un cliente vero passa ancora", () => {
+    expect(classifica({ channel: "email", handle: "meliamia70@gmail.com", testo: "Do you provide shipping to the USA?" }).cliente).toBe(true);
+  });
+});

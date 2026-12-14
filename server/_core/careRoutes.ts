@@ -13,6 +13,8 @@ import {
   updateCsConversation,
   getCsConversationByHandle,
   recordSentEmail,
+  emailInUscita,
+  segnaEmailUscita,
 } from "../db";
 import { classifica, estraiDalModuloShopify, testoNotifica } from "../careClienti";
 import { avvisaSuTelegram, shopify } from "../shopifyChargebacks";
@@ -145,6 +147,33 @@ export function registerCareRoutes(app: Express) {
     } catch (err) {
       console.warn("[care/ingest-sent] error:", err);
       res.status(500).json({ error: "ingest-sent failed" });
+    }
+  });
+
+  // VPS (care-mail) -> le risposte email scritte in web app da spedire da info@.
+  app.get("/api/care/email-uscita", async (req: Request, res: Response) => {
+    if (!checkSecret(req, res)) return;
+    try {
+      res.json({ success: true, email: await emailInUscita() });
+    } catch (err) {
+      console.warn("[care/email-uscita] error:", err);
+      res.status(500).json({ error: "email-uscita failed" });
+    }
+  });
+
+  app.post("/api/care/email-uscita/fatto", async (req: Request, res: Response) => {
+    if (!checkSecret(req, res)) return;
+    const { id, ok } = (req.body ?? {}) as Record<string, unknown>;
+    if (!Number(id)) {
+      res.status(400).json({ error: "id richiesto" });
+      return;
+    }
+    try {
+      await segnaEmailUscita(Number(id), ok === true);
+      res.json({ success: true });
+    } catch (err) {
+      console.warn("[care/email-uscita/fatto] error:", err);
+      res.status(500).json({ error: "fatto failed" });
     }
   });
 

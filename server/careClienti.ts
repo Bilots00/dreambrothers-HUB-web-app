@@ -99,7 +99,7 @@ const CANALI_UMANI = /^(whatsapp|wa|instagram|ig|facebook|fb|messenger|chat$)/i;
 
 /** Caselle che non rispondono mai: nessuna persona dietro. */
 const MITTENTI_AUTOMATICI =
-  /^(no-?reply|do-?not-?reply|noreply|mailer-daemon|bounce|bounces|postmaster|notifications?|newsletter|news|info\.?bot|mail|email|marketing|promo|promotions|offers|deals|updates|team|hello|crm|campaigns?)@/i;
+  /^(no-?reply|do-?not-?reply|noreply|mailer-daemon|bounce|bounces|postmaster|notifications?|newsletter|news|info\.?bot|mail|email|marketing|promo|promotions?|offers|deals|updates|team|hello|crm|campaigns?|learn|store-news|account-update|auto-confirm|shipment-tracking|digital-no-reply)([-._+][a-z0-9]+)*@/i;
 
 /**
  * Sottodomini da invio massivo: le aziende mandano il marketing da mail.adobe.com,
@@ -163,6 +163,15 @@ const DOMINI_RUMORE = [
   "printumo.com",
   "gelato.com",
   "prodigi.com",
+  // 14/12/2026: DeepL (learn@deepl.com) e Amazon (promotion-it@amazon.it) su Telegram come clienti.
+  "deepl.com",
+  "amazon.it",
+  "amazon.com",
+  "amazon.de",
+  "amazon.fr",
+  "amazon.es",
+  "amazon.co.uk",
+  "hubspotemail.net",
 ];
 
 /**
