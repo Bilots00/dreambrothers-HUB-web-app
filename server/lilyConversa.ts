@@ -18,7 +18,6 @@ import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import type { Express, Request, Response } from "express";
 import { getCsConversationsForUser, getCsMessagesForConversation } from "./db";
-import { conScribe } from "./_core/dreammapTrascrivi";
 
 const OWNER_USER_ID = 1;
 const PERCORSO_WEBHOOK = "/api/telegram/lily";
@@ -211,9 +210,9 @@ export async function attivaWebhookLily(): Promise<string> {
 }
 
 /**
- * Vocali di Andrea: scarica l'audio da Telegram e lo trascrive con ElevenLabs Scribe,
- * dentro le ore gia' comprese nel piano Starter (stessa chiave della dettatura di
- * DreamMap). Niente Gemini a consumo: Andrea non vuole costi API in piu' (15/12/2026).
+ * Vocali di Andrea: scarica l'audio da Telegram e lo trascrive con la chiave Gemini
+ * GRATUITA di Google AI Studio (GEMINI_API_KEY, gia' su Railway). Niente ElevenLabs:
+ * quello e' solo per l'app DreamMap (Andrea, 15/12/2026).
  */
 export async function trascriviVocale(fileId: string): Promise<string> {
   const f = await tg("getFile", { file_id: fileId });
@@ -223,11 +222,23 @@ export async function trascriviVocale(fileId: string): Promise<string> {
   if (!r.ok) throw new Error(`download ${r.status}`);
   const buf = Buffer.from(await r.arrayBuffer());
   const mime = /\.(m4a|mp4)$/i.test(percorso) ? "audio/mp4" : /\.mp3$/i.test(percorso) ? "audio/mpeg" : "audio/ogg";
-  const eleven = process.env.ELEVENLABS_API_KEY;
-  if (!eleven) throw new Error("ELEVENLABS_API_KEY mancante");
-  const r2 = await conScribe(eleven, buf, mime, "it", ["Lily", "Andrew", "DreamBrothers", "Shopify", "Zendrop", "Gelato"]);
-  if (!r2.ok) throw new Error(`Scribe ${r2.status}`);
-  return String(r2.j?.text ?? "").trim();
+  const chiave = process.env.GEMINI_API_KEY || process.env.AGENT_GEMINI_KEY;
+  if (!chiave) throw new Error("chiave Gemini mancante");
+  const modello = "gemini-2.5-flash"; // nel piano gratuito di AI Studio, capisce l'audio
+  const g = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modello}:generateContent`, {
+    method: "POST",
+    headers: { "x-goog-api-key": chiave, "content-type": "application/json" },
+    body: JSON.stringify({
+      contents: [{ role: "user", parts: [
+        { inlineData: { mimeType: mime, data: buf.toString("base64") } },
+        { text: "Trascrivi questo vocale parola per parola (di solito in italiano), con la punteggiatura giusta. Solo il testo, niente commenti." },
+      ] }],
+      generationConfig: { temperature: 0, maxOutputTokens: 2000 },
+    }),
+  });
+  const j: any = await g.json().catch(() => ({}));
+  if (!g.ok) throw new Error(`Gemini ${g.status} ${String(j?.error?.message ?? "").slice(0, 120)}`);
+  return (j?.candidates?.[0]?.content?.parts ?? []).map((p: any) => p.text ?? "").join("").trim();
 }
 
 /* ---------------- rotte ---------------- */
