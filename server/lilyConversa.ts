@@ -18,7 +18,7 @@ import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import type { Express, Request, Response } from "express";
 import { getCsConversationsForUser, getCsMessagesForConversation } from "./db";
-import { conGemini, conScribe } from "./_core/dreammapTrascrivi";
+import { conScribe } from "./_core/dreammapTrascrivi";
 
 const OWNER_USER_ID = 1;
 const PERCORSO_WEBHOOK = "/api/telegram/lily";
@@ -211,9 +211,9 @@ export async function attivaWebhookLily(): Promise<string> {
 }
 
 /**
- * Vocali di Andrea: scarica l'audio da Telegram e lo trascrive con le chiavi gia'
- * su Railway (ElevenLabs Scribe, poi Gemini se Scribe non risponde), le stesse
- * della dettatura di DreamMap. Nessuna variabile nuova.
+ * Vocali di Andrea: scarica l'audio da Telegram e lo trascrive con ElevenLabs Scribe,
+ * dentro le ore gia' comprese nel piano Starter (stessa chiave della dettatura di
+ * DreamMap). Niente Gemini a consumo: Andrea non vuole costi API in piu' (15/12/2026).
  */
 export async function trascriviVocale(fileId: string): Promise<string> {
   const f = await tg("getFile", { file_id: fileId });
@@ -224,17 +224,10 @@ export async function trascriviVocale(fileId: string): Promise<string> {
   const buf = Buffer.from(await r.arrayBuffer());
   const mime = /\.(m4a|mp4)$/i.test(percorso) ? "audio/mp4" : /\.mp3$/i.test(percorso) ? "audio/mpeg" : "audio/ogg";
   const eleven = process.env.ELEVENLABS_API_KEY;
-  if (eleven) {
-    try {
-      const s = await conScribe(eleven, buf, mime, "it", ["Lily", "Andrew", "DreamBrothers", "Shopify", "Zendrop", "Gelato"]);
-      const testo = String(s.j?.text ?? "").trim();
-      if (s.ok && testo) return testo;
-    } catch (err) {
-      console.warn("[lily] Scribe non ha trascritto:", err);
-    }
-  }
-  const g = await conGemini(buf, mime);
-  return g.testo.trim();
+  if (!eleven) throw new Error("ELEVENLABS_API_KEY mancante");
+  const r2 = await conScribe(eleven, buf, mime, "it", ["Lily", "Andrew", "DreamBrothers", "Shopify", "Zendrop", "Gelato"]);
+  if (!r2.ok) throw new Error(`Scribe ${r2.status}`);
+  return String(r2.j?.text ?? "").trim();
 }
 
 /* ---------------- rotte ---------------- */
