@@ -26,3 +26,17 @@ describe("lilyConversa", () => {
     expect(riassuntoSenzaAi([])).toContain("Nessun cliente");
   });
 });
+
+describe("risposta ai clienti da Telegram", () => {
+  it("estrae la proposta e pulisce il testo", async () => {
+    const { estraiProposta } = await import("./lilyConversa");
+    const r = estraiProposta("Andrea, ecco la bozza:\n[[INVIA c=74]]\nHi Amelia,\nYes!\nAndrew\n[[/INVIA]]");
+    expect(r.proposta).toEqual({ conversazione: 74, testo: "Hi Amelia,\nYes!\nAndrew" });
+    expect(r.pulito).not.toContain("[[");
+  });
+  it("conferma solo con un si' chiaro", async () => {
+    const { CONFERMA } = await import("./lilyConversa");
+    for (const t of ["sì", "Si.", "ok", "invia", "mandala pure", "Sì!", "vai"]) expect(CONFERMA.test(t)).toBe(true);
+    for (const t of ["si ma cambia la firma", "no", "ok ma prima dimmi una cosa", "sicuro?"]) expect(CONFERMA.test(t)).toBe(false);
+  });
+});

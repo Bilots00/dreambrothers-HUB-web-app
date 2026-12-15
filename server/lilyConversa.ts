@@ -19,6 +19,7 @@ import { EventEmitter } from "node:events";
 import type { Express, Request, Response } from "express";
 import { getCsConversationsForUser, getCsMessagesForConversation } from "./db";
 import { conScribe } from "./_core/dreammapTrascrivi";
+import { inviaRispostaCliente } from "./careInvio";
 
 const OWNER_USER_ID = 1;
 const PERCORSO_WEBHOOK = "/api/telegram/lily";
@@ -211,6 +212,24 @@ export async function attivaWebhookLily(): Promise<string> {
   return r.ok ? `attivato su @${username}` : `errore: ${r.description}`;
 }
 
+/**
+ * Risposta a un cliente proposta da Lily: parte SOLO quando Andrea scrive "si'".
+ * Lily la scrive tra [[INVIA c=ID]] e [[/INVIA]] (ID = conversazione del briefing).
+ */
+type Proposta = { conversazione: number; testo: string; quando: number };
+let proposta: Proposta | null = null;
+const PROPOSTA_VALE_MS = 30 * 60_000;
+
+export function estraiProposta(testo: string): { pulito: string; proposta: { conversazione: number; testo: string } | null } {
+  const m = testo.match(/\[\[INVIA c=(\d+)\]\]\s*([\s\S]*?)\s*\[\[\/INVIA\]\]/i);
+  if (!m || !m[2].trim()) return { pulito: testo, proposta: null };
+  const pulito = testo.replace(m[0], m[2].trim()).trim();
+  return { pulito, proposta: { conversazione: Number(m[1]), testo: m[2].trim() } };
+}
+
+export const CONFERMA = new RegExp("^\\s*(s[iìí]|si+|ok(ay)?|invia(la)?|manda(la)?|vai|confermo|procedi)(?=[\\s!.,👍✅]|$)[\\s!.,👍✅]*(pure|ora|subito|grazie)?[\\s!.]*$", "iu");
+const ANNULLA = /^\s*(no|annulla|lascia (stare|perdere)|non (inviare|mandare))\b/i;
+
 /** Diario breve di Lily (in memoria): serve a capire dove si ferma un messaggio. */
 const eventi: string[] = [];
 function segna(e: string): void {
@@ -297,6 +316,31 @@ export function registerLilyConversa(app: Express): void {
       void scriviAdAndrea("Le foto ancora non le vedo 📷 Scrivimi o mandami un vocale!");
       return;
     }
+    if (proposta && Date.now() - proposta.quando < PROPOSTA_VALE_MS && CONFERMA.test(testo)) {
+      const p = proposta;
+      proposta = null;
+      storico = aggiungiAStorico(storico, { da: "andrea", testo });
+      try {
+        const r = await inviaRispostaCliente(p.conversazione, p.testo);
+        segna(`risposta inviata a conversazione ${p.conversazione}: ${r.sent ? "ok" : "NON partita"}`);
+        const esito = !r.sent
+          ? `❗ Non sono riuscita a inviarla a ${r.nome || "questo cliente"}. Mandala tu dalla web app (Customer Care).`
+          : r.canale === "email"
+            ? `✅ Fatto! La mail a ${r.nome} parte da info@ entro 2 minuti e la trovi nella conversazione in web app.`
+            : `✅ Fatto! Risposta inviata a ${r.nome} (${r.canale}).`;
+        storico = aggiungiAStorico(storico, { da: "lily", testo: esito });
+        void scriviAdAndrea(esito);
+      } catch (err) {
+        segna(`invio fallito: ${String(err)}`);
+        void scriviAdAndrea("❗ Qualcosa e' andato storto con l'invio. Mandala tu dalla web app (Customer Care).");
+      }
+      return;
+    }
+    if (proposta && ANNULLA.test(testo)) {
+      proposta = null;
+      void scriviAdAndrea("Ok, non la invio 👍");
+      return;
+    }
     if (!vocaleId && /^\/start\b/.test(testo)) {
       void scriviAdAndrea("Ciao Andrea, sono Lily 👋\nChiedimi pure: \"mi sono perso qualcosa oggi?\", \"cosa ha scritto Rayvano?\", \"a chi devo ancora rispondere?\".\nGuardo la Inbox delle ultime 72 ore (email, live chat, WhatsApp, modulo contatti).");
       return;
@@ -353,8 +397,15 @@ export function registerLilyConversa(app: Express): void {
     }
     if (d) domande.delete(d.id);
     segna(`risposta dal VPS per #${String(id)}${d ? "" : " (gia' scaduta)"}`);
-    storico = aggiungiAStorico(storico, { da: "lily", testo });
-    const ok = await scriviAdAndrea(testo);
+    const { pulito, proposta: p } = estraiProposta(testo);
+    let messaggio = pulito;
+    if (p) {
+      proposta = { ...p, quando: Date.now() };
+      messaggio += "\n\n📨 Scrivi SÌ e la invio io adesso. Scrivi NO per annullare.";
+      segna(`proposta di risposta per conversazione ${p.conversazione}`);
+    }
+    storico = aggiungiAStorico(storico, { da: "lily", testo: messaggio });
+    const ok = await scriviAdAndrea(messaggio);
     res.json({ success: ok, giaScaduta: !d });
   });
 
