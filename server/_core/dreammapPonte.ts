@@ -174,6 +174,7 @@ export async function avanzaOra(chiave: string): Promise<Avanza | null> {
   }), 1200);
   if (!j || j === "spento") return null;
   const a = pulisciAvanza(j, aperte);
+  console.log("[ponte] avanzamento:", a ? a.chiuse.length + " chiuse, oggi " + (a.oggi?.passi.length || 0) + ", settimana " + (a.settimana?.passi.length || 0) : "niente da cambiare");
   if (a) await salvaAvanza(chiave, vista, a);
   return a;
 }

@@ -25,6 +25,10 @@ describe("quello che risponde il modello", () => {
     const due = pulisciAvanza({ chiuse: [{ n: 1, esito: "fatta" }, { n: 2, esito: "superata" }], oggi }, aperte)!;
     expect(due.oggi!.passi).toEqual(["Pubblicare 3 Pin delle mappe (30 minuti)"]);   /* la raccolta dati non e' un passo */
   });
+  it("i passi scritti come oggetti, o il traguardo con un altro nome, si leggono lo stesso", () => {
+    const a = pulisciAvanza({ chiuse: [], oggi: { traguardo: "Vendere", passi: [{ testo: "Pubblicare 3 Pin delle mappe (30 minuti)" }] } }, [])!;
+    expect(a.oggi).toEqual({ testo: "Vendere", passi: ["Pubblicare 3 Pin delle mappe (30 minuti)"] });
+  });
   it("numeri inventati, esiti strani e doppioni non passano", () => {
     expect(pulisciAvanza({ chiuse: [{ n: 9, esito: "fatta" }, { n: 1, esito: "boh" }] }, aperte)).toBeNull();
     expect(pulisciAvanza({ chiuse: [{ n: 1, esito: "fatta" }, { n: 1, esito: "fatta" }] }, aperte)!.chiuse.length).toBe(1);
