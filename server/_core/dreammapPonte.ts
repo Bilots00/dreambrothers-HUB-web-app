@@ -573,6 +573,11 @@ export function registerDreamMapPonteRoutes(app: Express) {
         const q = await rows(sql`SELECT id, dati, UNIX_TIMESTAMP(createdAt) * 1000 AS at FROM focuslock_ponte_avanza WHERE chiave = ${chiave} AND presaAt IS NULL AND createdAt > (NOW() - INTERVAL 30 DAY) ORDER BY id ASC LIMIT 20`);
         avanza = q.map((x: any) => { try { return { id: Number(x.id), at: Number(x.at) || 0, ...JSON.parse(String(x.dati)) }; } catch { return null; } }).filter(Boolean);
       } catch { avanza = []; }
+      /* un confronto perso (il servizio e' ripartito negli otto secondi di attesa) riparte quando l'app chiede la roadmap */
+      if (!avanza.length && !AVANZA.has(chiave)) {
+        const u = await rows(sql`SELECT (SELECT MAX(createdAt) FROM focuslock_ponte_log WHERE chiave = ${chiave} AND createdAt > (NOW() - INTERVAL 2 DAY)) AS lavoro, (SELECT MAX(createdAt) FROM focuslock_ponte_avanza WHERE chiave = ${chiave}) AS fatto`).catch(() => [] as any[]);
+        if (u[0]?.lavoro && (!u[0].fatto || new Date(u[0].lavoro) > new Date(u[0].fatto))) avanzaFraPoco(chiave);
+      }
       if (!r[0]) { res.json({ piano: null, avanza }); return; }
       let piano: any = null; try { piano = JSON.parse(String(r[0].piano)); } catch { piano = null; }
       res.json({ piano, avanza, at: r[0].createdAt ? new Date(r[0].createdAt as any).getTime() : 0 });
