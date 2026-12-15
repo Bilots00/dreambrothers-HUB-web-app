@@ -211,11 +211,22 @@ export async function attivaWebhookLily(): Promise<string> {
   return r.ok ? `attivato su @${username}` : `errore: ${r.description}`;
 }
 
+/** Diario breve di Lily (in memoria): serve a capire dove si ferma un messaggio. */
+const eventi: string[] = [];
+function segna(e: string): void {
+  eventi.push(`${new Date().toISOString().slice(11, 19)} ${e}`.slice(0, 300));
+  if (eventi.length > 40) eventi.shift();
+}
+
+function entro<T>(p: Promise<T>, ms: number, cosa: string): Promise<T> {
+  return Promise.race([p, new Promise<T>((_, no) => setTimeout(() => no(new Error(`${cosa}: nessuna risposta in ${ms / 1000}s`)), ms))]);
+}
+
 async function scaricaVocale(fileId: string): Promise<{ buf: Buffer; nome: string }> {
   const f = await tg("getFile", { file_id: fileId });
   const percorso = f.ok ? String(f.result?.file_path ?? "") : "";
   if (!percorso) throw new Error("vocale non trovato");
-  const r = await fetch(`https://api.telegram.org/file/bot${token()}/${percorso}`);
+  const r = await fetch(`https://api.telegram.org/file/bot${token()}/${percorso}`, { signal: AbortSignal.timeout(20000) });
   if (!r.ok) throw new Error(`download ${r.status}`);
   return { buf: Buffer.from(await r.arrayBuffer()), nome: percorso.split("/").pop() || "vocale.oga" };
 }
@@ -226,8 +237,8 @@ async function conElevenLabs(fileId: string): Promise<string> {
   if (!chiave) throw new Error("ELEVENLABS_API_KEY mancante");
   const { buf, nome } = await scaricaVocale(fileId);
   const mime = /\.(m4a|mp4)$/i.test(nome) ? "audio/mp4" : /\.mp3$/i.test(nome) ? "audio/mpeg" : "audio/ogg";
-  const r = await conScribe(chiave, buf, mime, "it", ["Lily", "Andrew", "DreamBrothers", "Shopify", "Zendrop", "Gelato"]);
-  if (!r.ok) throw new Error(`Scribe ${r.status}`);
+  const r = await entro(conScribe(chiave, buf, mime, "it", ["Lily", "Andrew", "DreamBrothers", "Shopify", "Zendrop", "Gelato"]), 25000, "ElevenLabs");
+  if (!r.ok) throw new Error(`Scribe ${r.status} ${JSON.stringify(r.j?.detail ?? r.j ?? "").slice(0, 150)}`);
   return String(r.j?.text ?? "").trim();
 }
 
@@ -267,10 +278,13 @@ export function registerLilyConversa(app: Express): void {
     let vocaleId = !testo && vocale?.file_id ? String(vocale.file_id) : "";
     if (vocaleId) {
       void tg("sendChatAction", { chat_id: process.env.TELEGRAM_CHAT_ID, action: "typing" });
+      segna("vocale ricevuto");
       const sentito = await conElevenLabs(vocaleId).catch((err) => {
         console.warn("[lily] ElevenLabs non ha trascritto, passo a Whisper:", err);
+        segna(`ElevenLabs fallito: ${String(err)}`);
         return "";
       });
+      segna(sentito ? `ElevenLabs ok (${sentito.length} caratteri)` : "vocale passato al VPS (Whisper)");
       if (sentito) {
         testo = sentito;
         vocaleId = "";
@@ -304,6 +318,7 @@ export function registerLilyConversa(app: Express): void {
     domande.set(d.id, d);
     storico = aggiungiAStorico(storico, { da: "andrea", testo: d.testo });
     void tg("sendChatAction", { chat_id: process.env.TELEGRAM_CHAT_ID, action: "typing" });
+    segna(`domanda #${d.id} in coda${d.vocale ? " (vocale)" : ""}`);
     svegliaLily.emit("domanda");
     setTimeout(() => {
       if (domande.has(d.id)) {
@@ -333,6 +348,7 @@ export function registerLilyConversa(app: Express): void {
       return;
     }
     if (d) domande.delete(d.id);
+    segna(`risposta dal VPS per #${String(id)}${d ? "" : " (gia' scaduta)"}`);
     storico = aggiungiAStorico(storico, { da: "lily", testo });
     const ok = await scriviAdAndrea(testo);
     res.json({ success: ok, giaScaduta: !d });
@@ -349,6 +365,11 @@ export function registerLilyConversa(app: Express): void {
     } catch (err) {
       res.status(502).json({ error: String(err).slice(0, 120) });
     }
+  });
+
+  app.get("/api/care/lily-eventi", (req: Request, res: Response) => {
+    if (!segretoOk(req, res)) return;
+    res.json({ eventi, inCoda: Array.from(domande.values()).map((d) => ({ id: d.id, vocale: !!d.vocale, presa: !!d.presaIl })) });
   });
 
   // Prova a mano / diagnosi: rimette il webhook e dice com'e' andata.
