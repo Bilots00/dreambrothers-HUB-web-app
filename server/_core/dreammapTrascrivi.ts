@@ -24,7 +24,7 @@ import { whoIs, isIdentity } from "./dreammapRoutes";
 const GEMINI_CHIAVE = () => process.env.DREAMMAP_GEMINI_KEY || process.env.AGENT_GEMINI_KEY || process.env.GEMINI_API_KEY || "";
 const GEMINI_MODELLO = () => process.env.DREAMMAP_DETTATURA_MODELLO || "gemini-3.5-flash-lite";
 const ISTRUZIONI = "Trascrivi l'audio parola per parola, nella lingua in cui si parla (di solito italiano). Metti punteggiatura e maiuscole giuste. Togli solo le esitazioni (ehm, uhm), le false partenze e le parole ripetute due volte di fila. Non riassumere, non tradurre, non aggiungere niente, nessun commento e nessun titolo. Se nell'audio non si parla, rispondi con una stringa vuota.";
-async function conGemini(buf: Buffer, mime: string, parole: string[] = []): Promise<{ testo: string; modello: string }> {
+export async function conGemini(buf: Buffer, mime: string, parole: string[] = []): Promise<{ testo: string; modello: string }> {
   const chiave = GEMINI_CHIAVE();
   if (!chiave) throw new Error("nessuna chiave Gemini");
   const modello = GEMINI_MODELLO();
@@ -66,7 +66,7 @@ function paroleChiave(v: any): string[] {
   }
   return out;
 }
-async function conScribe(chiave: string, buf: Buffer, mime: string, lingua: string, parole: string[]): Promise<{ ok: boolean; status: number; j: any }> {
+export async function conScribe(chiave: string, buf: Buffer, mime: string, lingua: string, parole: string[]): Promise<{ ok: boolean; status: number; j: any }> {
   const prova = async (conParole: boolean) => {
     const fd = new FormData();
     fd.append("model_id", "scribe_v2");

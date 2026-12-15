@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import type { Express, Request, Response } from "express";
 import { getCsConversationsForUser, getCsMessagesForConversation } from "./db";
+import { conGemini, conScribe } from "./_core/dreammapTrascrivi";
 
 const OWNER_USER_ID = 1;
 const PERCORSO_WEBHOOK = "/api/telegram/lily";
@@ -209,6 +210,33 @@ export async function attivaWebhookLily(): Promise<string> {
   return r.ok ? `attivato su @${username}` : `errore: ${r.description}`;
 }
 
+/**
+ * Vocali di Andrea: scarica l'audio da Telegram e lo trascrive con le chiavi gia'
+ * su Railway (ElevenLabs Scribe, poi Gemini se Scribe non risponde), le stesse
+ * della dettatura di DreamMap. Nessuna variabile nuova.
+ */
+export async function trascriviVocale(fileId: string): Promise<string> {
+  const f = await tg("getFile", { file_id: fileId });
+  const percorso = f.ok ? String(f.result?.file_path ?? "") : "";
+  if (!percorso) throw new Error("file Telegram non trovato");
+  const r = await fetch(`https://api.telegram.org/file/bot${token()}/${percorso}`);
+  if (!r.ok) throw new Error(`download ${r.status}`);
+  const buf = Buffer.from(await r.arrayBuffer());
+  const mime = /\.(m4a|mp4)$/i.test(percorso) ? "audio/mp4" : /\.mp3$/i.test(percorso) ? "audio/mpeg" : "audio/ogg";
+  const eleven = process.env.ELEVENLABS_API_KEY;
+  if (eleven) {
+    try {
+      const s = await conScribe(eleven, buf, mime, "it", ["Lily", "Andrew", "DreamBrothers", "Shopify", "Zendrop", "Gelato"]);
+      const testo = String(s.j?.text ?? "").trim();
+      if (s.ok && testo) return testo;
+    } catch (err) {
+      console.warn("[lily] Scribe non ha trascritto:", err);
+    }
+  }
+  const g = await conGemini(buf, mime);
+  return g.testo.trim();
+}
+
 /* ---------------- rotte ---------------- */
 
 function segretoOk(req: Request, res: Response): boolean {
@@ -239,8 +267,22 @@ export function registerLilyConversa(app: Express): void {
     const msg = (req.body ?? {}).message;
     if (!msg || String(msg.chat?.id) !== String(process.env.TELEGRAM_CHAT_ID)) return;
     let testo = String(msg.text ?? msg.caption ?? "").trim();
+    const vocale = msg.voice ?? msg.audio ?? msg.video_note;
+    if (!testo && vocale?.file_id) {
+      void tg("sendChatAction", { chat_id: process.env.TELEGRAM_CHAT_ID, action: "typing" });
+      try {
+        testo = await trascriviVocale(String(vocale.file_id));
+      } catch (err) {
+        console.warn("[lily] vocale non trascritto:", err);
+      }
+      if (!testo) {
+        void scriviAdAndrea("Andrea, non sono riuscita a capire il vocale 🎙️ Me lo riscrivi in due parole?");
+        return;
+      }
+      void scriviAdAndrea(`🎙️ Ho capito: "${testo.slice(0, 600)}"`);
+    }
     if (!testo) {
-      void scriviAdAndrea("Per ora leggo solo messaggi scritti ✍️ (niente vocali o foto). Scrivimi pure!");
+      void scriviAdAndrea("Le foto ancora non le vedo 📷 Scrivimi o mandami un vocale!");
       return;
     }
     if (/^\/start\b/.test(testo)) {
