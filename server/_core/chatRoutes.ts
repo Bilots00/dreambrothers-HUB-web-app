@@ -405,12 +405,12 @@ export function registerChatRoutes(app: Express) {
         stato = await leggi();
       }
       for (const c of stato.chat) prese.set(c.conversationId, Date.now());
-      let andrea: Array<{ id: number; testo: string; storico: ReturnType<typeof storicoConAndrea>; briefing: Awaited<ReturnType<typeof briefingInbox>> }> = [];
+      let andrea: Array<{ id: number; testo: string; vocale?: string; storico: ReturnType<typeof storicoConAndrea>; briefing: Awaited<ReturnType<typeof briefingInbox>> }> = [];
       if (stato.andrea.length) {
         segnaDomandePrese(stato.andrea);
         const briefing = await briefingInbox().catch(() => []);
         const storicoChat = storicoConAndrea();
-        andrea = stato.andrea.map((d) => ({ id: d.id, testo: d.testo, storico: storicoChat, briefing }));
+        andrea = stato.andrea.map((d) => ({ id: d.id, testo: d.testo, vocale: d.vocale, storico: storicoChat, briefing }));
       }
       const daInoltrare = avvisiProdotti.splice(0, avvisiProdotti.length);
       res.json({ success: true, risparmio: !stato.accesa, chat: stato.chat, andrea, avvisiProdotti: daInoltrare });

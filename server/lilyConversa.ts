@@ -26,7 +26,8 @@ const ATTESA_MASSIMA_MS = 60_000;
 /** Una domanda presa dal VPS ma senza risposta torna in coda dopo questo tempo. */
 const RIPROVA_DOPO_MS = 55_000;
 
-export type DomandaAndrea = { id: number; testo: string; quando: number; presaIl?: number };
+/** vocale: file_id Telegram di un vocale, che il VPS scarica e trascrive con Whisper. */
+export type DomandaAndrea = { id: number; testo: string; quando: number; presaIl?: number; vocale?: string };
 type Battuta = { da: "andrea" | "lily"; testo: string };
 
 const domande = new Map<number, DomandaAndrea>();
@@ -209,61 +210,6 @@ export async function attivaWebhookLily(): Promise<string> {
   return r.ok ? `attivato su @${username}` : `errore: ${r.description}`;
 }
 
-/**
- * Vocali di Andrea: scarica l'audio da Telegram e lo trascrive con la chiave Gemini
- * GRATUITA di Google AI Studio (GEMINI_API_KEY, gia' su Railway). Niente ElevenLabs:
- * quello e' solo per l'app DreamMap (Andrea, 15/12/2026).
- */
-export async function trascriviVocale(fileId: string): Promise<string> {
-  const f = await tg("getFile", { file_id: fileId });
-  const percorso = f.ok ? String(f.result?.file_path ?? "") : "";
-  if (!percorso) throw new Error("file Telegram non trovato");
-  const r = await fetch(`https://api.telegram.org/file/bot${token()}/${percorso}`);
-  if (!r.ok) throw new Error(`download ${r.status}`);
-  const buf = Buffer.from(await r.arrayBuffer());
-  const mime = /\.(m4a|mp4)$/i.test(percorso) ? "audio/mp4" : /\.mp3$/i.test(percorso) ? "audio/mpeg" : "audio/ogg";
-  return chiediGemini([
-    { inlineData: { mimeType: mime, data: buf.toString("base64") } },
-    { text: "Trascrivi questo vocale parola per parola (di solito in italiano), con la punteggiatura giusta. Solo il testo, niente commenti." },
-  ]);
-}
-
-/** Chiavi Gemini gratuite (AI Studio) gia' su Railway: mai quella di DreamMap. */
-function chiaviGemini(): { nome: string; chiave: string }[] {
-  const out: { nome: string; chiave: string }[] = [];
-  for (const nome of ["GEMINI_API_KEY", "AGENT_GEMINI_KEY", "TEE_AI_GEMINI_KEY"]) {
-    const chiave = process.env[nome];
-    if (chiave && !out.some((x) => x.chiave === chiave)) out.push({ nome, chiave });
-  }
-  return out;
-}
-const MODELLI_GEMINI = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"];
-
-async function chiediGemini(parts: unknown[], diag?: string[]): Promise<string> {
-  const errori: string[] = [];
-  for (const { nome, chiave } of chiaviGemini()) {
-    for (const modello of MODELLI_GEMINI) {
-      try {
-        const g = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modello}:generateContent`, {
-          method: "POST",
-          headers: { "x-goog-api-key": chiave, "content-type": "application/json" },
-          body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { temperature: 0, maxOutputTokens: 2000 } }),
-        });
-        const j: any = await g.json().catch(() => ({}));
-        const testo = (j?.candidates?.[0]?.content?.parts ?? []).map((p: any) => p.text ?? "").join("").trim();
-        const riga = `${nome} ${modello}: ${g.status} ${g.ok ? "ok" : String(j?.error?.message ?? "").slice(0, 140)}`;
-        diag?.push(riga);
-        if (g.ok && testo) return testo;
-        errori.push(riga);
-        if (g.status === 400 && /api key/i.test(String(j?.error?.message))) break; // chiave non valida: inutile provare altri modelli
-      } catch (err) {
-        errori.push(`${nome} ${modello}: ${String(err).slice(0, 100)}`);
-      }
-    }
-  }
-  throw new Error(errori.join(" | ") || "nessuna chiave Gemini");
-}
-
 /* ---------------- rotte ---------------- */
 
 function segretoOk(req: Request, res: Response): boolean {
@@ -294,44 +240,32 @@ export function registerLilyConversa(app: Express): void {
     const msg = (req.body ?? {}).message;
     if (!msg || String(msg.chat?.id) !== String(process.env.TELEGRAM_CHAT_ID)) return;
     let testo = String(msg.text ?? msg.caption ?? "").trim();
+    // Vocale: lo trascrive il VPS con Whisper (la chiave OpenAI di Jordan), non Railway.
     const vocale = msg.voice ?? msg.audio ?? msg.video_note;
-    let erroreVocale = "";
-    if (!testo && vocale?.file_id) {
-      void tg("sendChatAction", { chat_id: process.env.TELEGRAM_CHAT_ID, action: "typing" });
-      try {
-        testo = await trascriviVocale(String(vocale.file_id));
-      } catch (err) {
-        console.warn("[lily] vocale non trascritto:", err);
-        erroreVocale = String(err).slice(0, 200);
-      }
-      if (!testo) {
-        void scriviAdAndrea("Andrea, non sono riuscita a capire il vocale 🎙️ Me lo riscrivi in due parole?");
-        return;
-      }
-      void scriviAdAndrea(`🎙️ Ho capito: "${testo.slice(0, 600)}"`);
-    }
+    const vocaleId = !testo && vocale?.file_id ? String(vocale.file_id) : "";
+    if (vocaleId) testo = "🎙️ (vocale)";
     if (!testo) {
       void scriviAdAndrea("Le foto ancora non le vedo 📷 Scrivimi o mandami un vocale!");
       return;
     }
-    if (/^\/start\b/.test(testo)) {
+    if (!vocaleId && /^\/start\b/.test(testo)) {
       void scriviAdAndrea("Ciao Andrea, sono Lily 👋\nChiedimi pure: \"mi sono perso qualcosa oggi?\", \"cosa ha scritto Rayvano?\", \"a chi devo ancora rispondere?\".\nGuardo la Inbox delle ultime 72 ore (email, live chat, WhatsApp, modulo contatti).");
       return;
     }
-    if (/^\/reset\b/.test(testo)) {
+    if (!vocaleId && /^\/reset\b/.test(testo)) {
       storico = [];
       void scriviAdAndrea("Fatto, ricominciamo da capo 🙂");
       return;
     }
     // "Il codice non funziona": il codice Microsoft per far spedire le mail da info@
     // dura 15 minuti. Il VPS ne chiede uno nuovo al prossimo giro (entro 2 minuti).
-    if (/^\/codice\b/.test(testo) || /\bcodice\b/i.test(testo)) {
+    if (!vocaleId && (/^\/codice\b/.test(testo) || /\bcodice\b/i.test(testo))) {
       codiceChiesto = true;
       void scriviAdAndrea("Ok Andrea, ti mando un codice nuovo entro 2 minuti 🔑\nAppena arriva usalo subito: vale 15 minuti.");
       return;
     }
     if (/^\/oggi\b/.test(testo)) testo = "Chi mi ha scritto oggi e a chi devo ancora rispondere?";
-    const d: DomandaAndrea = { id: prossimoId++, testo: testo.slice(0, 3000), quando: Date.now() };
+    const d: DomandaAndrea = { id: prossimoId++, testo: testo.slice(0, 3000), quando: Date.now(), ...(vocaleId ? { vocale: vocaleId } : {}) };
     domande.set(d.id, d);
     storico = aggiungiAStorico(storico, { da: "andrea", testo: d.testo });
     void tg("sendChatAction", { chat_id: process.env.TELEGRAM_CHAT_ID, action: "typing" });
@@ -349,8 +283,15 @@ export function registerLilyConversa(app: Express): void {
   // Lily (VPS) -> la risposta per Andrea.
   app.post("/api/care/lily-risposta", async (req: Request, res: Response) => {
     if (!segretoOk(req, res)) return;
-    const { id, text } = (req.body ?? {}) as Record<string, unknown>;
+    const { id, text, trascrizione } = (req.body ?? {}) as Record<string, unknown>;
     const d = domande.get(Number(id));
+    if (typeof trascrizione === "string" && trascrizione.trim()) {
+      // Nello storico il vocale diventa quello che Andrea ha detto davvero.
+      const t = trascrizione.trim().slice(0, 1500);
+      for (let i = storico.length - 1; i >= 0; i--) {
+        if (storico[i].da === "andrea" && storico[i].testo.startsWith("🎙️")) { storico[i] = { da: "andrea", testo: t }; break; }
+      }
+    }
     const testo = typeof text === "string" ? text.trim().slice(0, 12000) : "";
     if (!testo) {
       res.status(400).json({ error: "text richiesto" });
@@ -362,14 +303,23 @@ export function registerLilyConversa(app: Express): void {
     res.json({ success: ok, giaScaduta: !d });
   });
 
-  // Diagnosi: quali chiavi/modelli Gemini rispondono (nessuna chiave mostrata).
-  app.get("/api/care/lily-gemini", async (req: Request, res: Response) => {
+  // VPS (care-chat) -> scarica l'audio di un vocale di Andrea (il token del bot resta qui).
+  app.get("/api/care/lily-vocale", async (req: Request, res: Response) => {
     if (!segretoOk(req, res)) return;
-    const diag: string[] = [];
-    try {
-      await chiediGemini([{ text: "Rispondi solo: ok" }], diag);
-    } catch { /* il dettaglio e' in diag */ }
-    res.json({ diag });
+    const f = await tg("getFile", { file_id: String(req.query.f ?? "") });
+    const percorso = f.ok ? String(f.result?.file_path ?? "") : "";
+    if (!percorso) {
+      res.status(404).json({ error: "vocale non trovato" });
+      return;
+    }
+    const r = await fetch(`https://api.telegram.org/file/bot${token()}/${percorso}`);
+    if (!r.ok) {
+      res.status(502).json({ error: `download ${r.status}` });
+      return;
+    }
+    res.setHeader("content-type", "application/octet-stream");
+    res.setHeader("x-nome-file", percorso.split("/").pop() || "vocale.oga");
+    res.send(Buffer.from(await r.arrayBuffer()));
   });
 
   // Prova a mano / diagnosi: rimette il webhook e dice com'e' andata.
