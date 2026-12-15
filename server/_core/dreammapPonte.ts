@@ -8,6 +8,8 @@ import { whoIs, isIdentity } from "./dreammapRoutes";
 import { REGOLA_PASSO_AVANZA_BREVE } from "./dreammapRegolaPassi";
 /* app 0.9.402 (BUG-255): per un sogno di business, Promote, Deliver, Build e la domanda sull'obiettivo */
 import { REGOLA_ROADMAP_BUSINESS_BREVE } from "./dreammapRegolaBusiness";
+/* app 0.9.410 (BUG-374): il lavoro registrato fa avanzare la roadmap */
+import { tappeAperte, istruzioniAvanza, domandaAvanza, pulisciAvanza, vistaDopo, promemoriaTappe, chiaveTappa, type Avanza } from "./dreammapAvanza";
 
 /* DreamMap: IL PONTE CON LE ALTRE AI (app 0.9.333).
  *
@@ -85,6 +87,15 @@ function ensure(): Promise<void> {
         piano TEXT NOT NULL,
         createdAt TIMESTAMP NULL
       )`);
+      /* app 0.9.410: gli avanzamenti della roadmap che l'app deve ancora applicare (dreammapAvanza.ts) */
+      await db.execute(sql`CREATE TABLE IF NOT EXISTS focuslock_ponte_avanza (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        chiave VARCHAR(64) NOT NULL,
+        dati TEXT NOT NULL,
+        presaAt TIMESTAMP NULL,
+        createdAt TIMESTAMP NULL,
+        INDEX idx_chiave (chiave, createdAt)
+      )`);
       /* app 0.9.371: quando la sua AI ha usato il collegamento l'ultima volta. "Collegata" vuol dire che l'AI l'ha usato davvero, non
          solo che la chiave esiste. La colonna si aggiunge una volta; se c'e' gia', l'errore si ignora */
       try { await db.execute(sql`ALTER TABLE focuslock_ponte_chiavi ADD COLUMN usatoAt TIMESTAMP NULL`); } catch { /* gia' presente */ }
@@ -120,7 +131,51 @@ async function scrivi(chiave: string, a: { fonte?: unknown; riassunto?: unknown;
   if (!db) throw new Error("database unavailable");
   await db.execute(sql`INSERT INTO focuslock_ponte_log (chiave, fonte, testo, minuti, inRotta, createdAt) VALUES (${chiave}, ${fonte}, ${testo}, ${minuti}, ${inRotta}, NOW())`);
   await db.execute(sql`DELETE FROM focuslock_ponte_log WHERE chiave = ${chiave} AND createdAt < (NOW() - INTERVAL ${TIENI_GIORNI} DAY)`);
-  return "Registrato: il Genio lo legge nella prossima revisione.";
+  avanzaFraPoco(chiave);
+  let aperte: ReturnType<typeof tappeAperte> = [];
+  try { aperte = tappeAperte(await vistaDi(chiave)); } catch { /* senza roadmap resta la risposta di sempre */ }
+  return "Registrato: il Genio lo legge nella prossima revisione, e le tappe che questo lavoro ha chiuso si aggiornano da sole.\n\n" + promemoriaTappe(aperte);
+}
+
+/* ---------- app 0.9.410 (BUG-374): LA ROADMAP VA AVANTI CON IL LAVORO VERO ----------
+ * Dopo registra_lavoro o verifica_tappa si confrontano i resoconti con le tappe aperte e si lascia l'avanzamento in coda: il telefono lo
+ * prende con GET /ponte/roadmap e lo applica (da solo, se l'utente ha scelto cosi'; altrimenti con un tocco). */
+const AVANZA_GIORNO = 24;
+const AVANZA = new Map<string, { g: string; n: number; t?: NodeJS.Timeout }>();
+async function vistaDi(chiave: string): Promise<any> {
+  const r = await rows(sql`SELECT pianoJson FROM focuslock_ponte_chiavi WHERE chiave = ${chiave} LIMIT 1`);
+  try { return r[0]?.pianoJson ? pulisciVista(JSON.parse(String(r[0].pianoJson))) : null; } catch { return null; }
+}
+async function salvaAvanza(chiave: string, vista: any, a: Avanza): Promise<void> {
+  const db = await getDb(); if (!db) return;
+  await db.execute(sql`INSERT INTO focuslock_ponte_avanza (chiave, dati, createdAt) VALUES (${chiave}, ${JSON.stringify(a)}, NOW())`);
+  await db.execute(sql`UPDATE focuslock_ponte_chiavi SET pianoJson = ${JSON.stringify(vistaDopo(vista, a)).slice(0, 12000)} WHERE chiave = ${chiave}`);
+}
+/* piu' resoconti di fila fanno un confronto solo */
+function avanzaFraPoco(chiave: string): void {
+  if (process.env.VITEST) return;
+  const g = new Date().toISOString().slice(0, 10), p = AVANZA.get(chiave), u = p && p.g === g ? p : { g, n: 0 } as { g: string; n: number; t?: NodeJS.Timeout };
+  if (p?.t) clearTimeout(p.t);
+  if (u.n >= AVANZA_GIORNO) return;
+  u.t = setTimeout(() => { u.n++; u.t = undefined; avanzaOra(chiave).catch((e) => console.warn("[ponte] avanzamento non riuscito:", e?.message || e)); }, 8000);
+  AVANZA.set(chiave, u);
+}
+export async function avanzaOra(chiave: string): Promise<Avanza | null> {
+  const vista = await vistaDi(chiave);
+  if (!vista || vista.fonte === "genio") return null;
+  const aperte = tappeAperte(vista);
+  const l = await rows(sql`SELECT fonte, testo, minuti, DATE_FORMAT(createdAt, '%d/%m alle %H:%i') AS g FROM focuslock_ponte_log WHERE chiave = ${chiave} AND createdAt > (NOW() - INTERVAL 21 DAY) ORDER BY id DESC LIMIT 40`);
+  const v = await rows(sql`SELECT tappa, prova, fatta, DATE_FORMAT(createdAt, '%d/%m') AS g FROM focuslock_ponte_verifiche WHERE chiave = ${chiave} AND createdAt > (NOW() - INTERVAL 30 DAY) ORDER BY id DESC LIMIT 20`);
+  if (!l.length && !v.length) return null;
+  const j = await giudicaGemini(istruzioniAvanza(), domandaAvanza({
+    vista, aperte, adesso: new Date().toLocaleString("it-IT", { timeZone: "Europe/Rome", weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }),
+    resoconti: l.map((x: any) => "[" + String(x.g) + ", " + String(x.fonte) + (Number(x.minuti) ? ", " + Number(x.minuti) + " minuti" : "") + "] " + testoPulito(x.testo, 500)),
+    conferme: v.map((x: any) => "[" + String(x.g) + (Number(x.fatta) ? ", finita" : ", solo cominciata") + "] " + testoPulito(x.tappa, 240) + " Prova: " + testoPulito(x.prova, 400)),
+  }), 1200);
+  if (!j || j === "spento") return null;
+  const a = pulisciAvanza(j, aperte);
+  if (a) await salvaAvanza(chiave, vista, a);
+  return a;
 }
 
 /* app 0.9.347, Andrea: "chi ha gia' un agente suo puo' collegarlo e farsi creare la roadmap da li'". La roadmap arriva nello stesso
@@ -252,20 +307,27 @@ async function scriviVerifica(chiave: string, a: any): Promise<string> {
   if (!db) throw new Error("database unavailable");
   await db.execute(sql`INSERT INTO focuslock_ponte_verifiche (chiave, tappa, prova, fatta, createdAt) VALUES (${chiave}, ${tappa}, ${prova}, ${fatta}, NOW())`);
   await db.execute(sql`DELETE FROM focuslock_ponte_verifiche WHERE chiave = ${chiave} AND createdAt < (NOW() - INTERVAL 120 DAY)`);
-  return fatta ? "Conferma registrata: nell'app l'utente tocca \"L'ho già fatta\" e il suo agente personale la legge." : "Registrato: la tappa è cominciata, non finita.";
+  if (!fatta) return "Registrato: la tappa è cominciata, non finita.";
+  /* app 0.9.410: la prova l'ha vista la sua AI. La tappa si chiude adesso, senza aspettare che lui la tocchi */
+  try {
+    const vista = await vistaDi(chiave), c = chiaveTappa(tappa), x = tappeAperte(vista).find((t) => chiaveTappa(t.t) === c);
+    avanzaFraPoco(chiave);
+    if (x) { await salvaAvanza(chiave, vista, { chiuse: [{ tappa: x.t, esito: "fatta", perche: prova.slice(0, 200) }] }); return "Conferma registrata: la tappa si chiude nella sua roadmap."; }
+  } catch { /* la conferma resta scritta: la legge la verifica */ }
+  return "Conferma registrata, ma questa tappa non è fra quelle aperte adesso: controlla il testo con leggi_piano.";
 }
 
 /* app 0.9.351: il giudizio sulle tappe gia' fatte. Il modello e' quello che usa gia' il Genio (nessun servizio nuovo). */
 function testoPulito(t: unknown, n: number): string { return String(t ?? "").replace(/\u0000/g, "").replace(/\s+/g, " ").trim().slice(0, n); }
 function jsonIn(t: string): any { const a = t.indexOf("{"), b = t.lastIndexOf("}"); if (a < 0 || b <= a) return null; try { return JSON.parse(t.slice(a, b + 1)); } catch { return null; } }
-async function giudicaGemini(sistema: string, utente: string): Promise<any | null | "spento"> {
+async function giudicaGemini(sistema: string, utente: string, max = 200): Promise<any | null | "spento"> {
   const chiaveG = process.env.DREAMMAP_GEMINI_KEY || process.env.AGENT_GEMINI_KEY || "";
   if (!chiaveG) return "spento";
   const modello = process.env.DREAMMAP_VERIFICA_MODELLO || process.env.DREAMMAP_VAR_MODELLO || "gemini-3.5-flash-lite";
   const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modello}:generateContent`, {
     method: "POST", headers: { "x-goog-api-key": chiaveG, "content-type": "application/json" },
     body: JSON.stringify({ systemInstruction: { parts: [{ text: sistema }] }, contents: [{ role: "user", parts: [{ text: utente }] }],
-      generationConfig: { temperature: 0, maxOutputTokens: 200, responseMimeType: "application/json", thinkingConfig: { thinkingLevel: "minimal" } } }),
+      generationConfig: { temperature: 0, maxOutputTokens: max, responseMimeType: "application/json", thinkingConfig: { thinkingLevel: "minimal" } } }),
   });
   const j: any = await r.json().catch(() => ({}));
   const t = r.ok ? (j?.candidates?.[0]?.content?.parts || []).map((x: any) => x.text || "").join("") : "";
@@ -288,7 +350,7 @@ const ANELLO = { type: "object", properties: { testo: { type: "string", descript
 const STRUMENTI = [
   {
     name: "registra_lavoro",
-    description: "Scrive su DreamMap un riassunto di cosa ha fatto l'utente in questa conversazione. Chiamalo alla fine di ogni lavoro: serve al Genio per sapere su cosa ha lavorato oggi. Solo un riassunto, mai la conversazione intera, mai dati sensibili.",
+    description: "Scrive su DreamMap un riassunto di cosa ha fatto l'utente in questa conversazione. Chiamalo da solo alla fine di ogni lavoro finito, senza aspettare che te lo chieda: serve al Genio per sapere su cosa ha lavorato oggi, e chiude le tappe della roadmap che questo lavoro ha superato. Solo un riassunto, mai la conversazione intera, mai dati sensibili.",
     inputSchema: {
       type: "object",
       properties: {
@@ -311,7 +373,7 @@ const STRUMENTI = [
   },
   {
     name: "verifica_tappa",
-    description: "Conferma su DreamMap che l'utente ha già fatto una tappa della sua roadmap fuori dall'app, con la prova che hai visto. Usalo solo quando il lavoro finito si vede davvero in questa conversazione (un link pubblicato, un file, del codice, un risultato misurabile), mai solo perché l'utente dice di averlo fatto, e solo per cose che lasciano tracce digitali (non per cucinare, allenarsi o suonare). Nell'app l'utente tocca \"L'ho già fatta\" e il suo agente personale legge la tua conferma.",
+    description: "Conferma su DreamMap che l'utente ha già fatto una tappa della sua roadmap fuori dall'app, con la prova che hai visto. Usalo solo quando il lavoro finito si vede davvero in questa conversazione (un link pubblicato, un file, del codice, un risultato misurabile), mai solo perché l'utente dice di averlo fatto, e solo per cose che lasciano tracce digitali (non per cucinare, allenarsi o suonare). La tappa si chiude da sola nella sua roadmap.",
     inputSchema: {
       type: "object",
       properties: {
@@ -366,7 +428,7 @@ export async function rispondiMcp(chiave: string, m: any): Promise<any> {
         protocolVersion: String(m?.params?.protocolVersion || "2025-03-26"),
         capabilities: { tools: {} },
         serverInfo: { name: "dreammap", version: "1.0.0" },
-        instructions: "All'inizio leggi il piano con leggi_piano. Se l'utente ti chiede di avvisarlo quando succede qualcosa (per esempio una nuova idea fuori dal piano), salva la condizione con crea_condizione_chiamata e, quando succede, fai squillare il telefono con fai_squillare prima di dare punti. Alla fine di ogni lavoro scrivi un riassunto con registra_lavoro: cosa avete fatto, su quale task, e se era la priorità del piano. Se l'utente ti chiede la sua roadmap, fagli le domande una alla volta (per un sogno di business anche l'obiettivo: soldi in fretta oppure un brand solido che duri, con un pubblico e una community) e poi scrivila con scrivi_roadmap. Se ti chiede il resoconto della sera, riassumi in registra_lavoro tutto quello su cui avete lavorato oggi e, se il piano non torna più con quello che sta facendo, aggiorna la roadmap con scrivi_roadmap. Quando vedi finita una tappa della roadmap (un link pubblicato, un file, del codice), confermala con verifica_tappa e la prova: mai solo sulla parola.",
+        instructions: "All'inizio leggi il piano con leggi_piano. Se l'utente ti chiede di avvisarlo quando succede qualcosa (per esempio una nuova idea fuori dal piano), salva la condizione con crea_condizione_chiamata e, quando succede, fai squillare il telefono con fai_squillare prima di dare punti. Alla fine di ogni lavoro scrivi un riassunto con registra_lavoro, senza aspettare che l'utente lo chieda: cosa avete fatto, su quale task, e se era la priorità del piano. È così che la sua roadmap va avanti. Se l'utente ti chiede la sua roadmap, fagli le domande una alla volta (per un sogno di business anche l'obiettivo: soldi in fretta oppure un brand solido che duri, con un pubblico e una community) e poi scrivila con scrivi_roadmap. Se ti chiede il resoconto della sera, riassumi in registra_lavoro tutto quello su cui avete lavorato oggi e, se il piano non torna più con quello che sta facendo, aggiorna la roadmap con scrivi_roadmap. Quando vedi finita una tappa della roadmap (un link pubblicato, un file, del codice), confermala con verifica_tappa e la prova: mai solo sulla parola.",
       });
     case "ping":
       return ok({});
@@ -491,6 +553,7 @@ export function registerDreamMapPonteRoutes(app: Express) {
         if (!db) throw new Error("database unavailable");
         await db.execute(sql`DELETE FROM focuslock_ponte_log WHERE chiave = ${chiave}`);
         await db.execute(sql`DELETE FROM focuslock_ponte_roadmap WHERE chiave = ${chiave}`);
+        await db.execute(sql`DELETE FROM focuslock_ponte_avanza WHERE chiave = ${chiave}`);
         await db.execute(sql`DELETE FROM focuslock_ponte_chiavi WHERE chiave = ${chiave}`);
       }
       res.json({ ok: true });
@@ -503,10 +566,26 @@ export function registerDreamMapPonteRoutes(app: Express) {
       await ensure();
       if (!(await esiste(chiave))) { res.status(404).json({ error: "chiave sconosciuta" }); return; }
       const r = await rows(sql`SELECT piano, createdAt FROM focuslock_ponte_roadmap WHERE chiave = ${chiave} LIMIT 1`);
-      if (!r[0]) { res.json({ piano: null }); return; }
+      /* app 0.9.410: gli avanzamenti non ancora presi dal telefono, dal piu' vecchio */
+      let avanza: any[] = [];
+      try {
+        const q = await rows(sql`SELECT id, dati, UNIX_TIMESTAMP(createdAt) * 1000 AS at FROM focuslock_ponte_avanza WHERE chiave = ${chiave} AND presaAt IS NULL AND createdAt > (NOW() - INTERVAL 30 DAY) ORDER BY id ASC LIMIT 20`);
+        avanza = q.map((x: any) => { try { return { id: Number(x.id), at: Number(x.at) || 0, ...JSON.parse(String(x.dati)) }; } catch { return null; } }).filter(Boolean);
+      } catch { avanza = []; }
+      if (!r[0]) { res.json({ piano: null, avanza }); return; }
       let piano: any = null; try { piano = JSON.parse(String(r[0].piano)); } catch { piano = null; }
-      res.json({ piano, at: r[0].createdAt ? new Date(r[0].createdAt as any).getTime() : 0 });
+      res.json({ piano, avanza, at: r[0].createdAt ? new Date(r[0].createdAt as any).getTime() : 0 });
     } catch (e: any) { res.status(500).json({ error: e?.message || "non disponibile" }); }
+  });
+  app.post("/api/focuslock/ponte/roadmap/presa", async (req: Request, res: Response) => {
+    const chiave = String(req.body?.chiave || ""), fino = Math.max(0, Math.round(Number(req.body?.fino) || 0));
+    try {
+      await ensure();
+      if (!(await esiste(chiave))) { res.status(404).json({ error: "chiave sconosciuta" }); return; }
+      const db = await getDb(); if (!db) throw new Error("database unavailable");
+      await db.execute(sql`UPDATE focuslock_ponte_avanza SET presaAt = NOW() WHERE chiave = ${chiave} AND id <= ${fino} AND presaAt IS NULL`);
+      res.json({ ok: true });
+    } catch (e: any) { res.status(500).json({ error: e?.message || "non riuscito" }); }
   });
   /* l'app manda il piano di oggi, cosi' l'AI puo' leggerlo.
    * 26/11: con `roadmap` (la roadmap che l'utente vede, pulisciVista) e `rmVista` (fino a quale roadmap di scrivi_roadmap l'app ha
