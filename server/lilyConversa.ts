@@ -203,6 +203,7 @@ export async function attivaWebhookLily(): Promise<string> {
     void tg("setMyCommands", { commands: [
       { command: "oggi", description: "Chi mi ha scritto oggi e a chi devo rispondere" },
       { command: "reset", description: "Ricomincia la conversazione con Lily" },
+      { command: "codice", description: "Nuovo codice Microsoft per spedire le mail da info@" },
     ] });
   }
   return r.ok ? `attivato su @${username}` : `errore: ${r.description}`;
@@ -219,7 +220,16 @@ function segretoOk(req: Request, res: Response): boolean {
   return true;
 }
 
+let codiceChiesto = false;
+
 export function registerLilyConversa(app: Express): void {
+  // VPS (care-mail) -> Andrea ha chiesto un nuovo codice Microsoft? (si legge una volta)
+  app.get("/api/care/lily-codice", (req: Request, res: Response) => {
+    if (!segretoOk(req, res)) return;
+    res.json({ chiesto: codiceChiesto });
+    codiceChiesto = false;
+  });
+
   app.post(PERCORSO_WEBHOOK, async (req: Request, res: Response) => {
     if (req.headers["x-telegram-bot-api-secret-token"] !== segretoWebhook()) {
       res.status(401).end();
@@ -240,6 +250,13 @@ export function registerLilyConversa(app: Express): void {
     if (/^\/reset\b/.test(testo)) {
       storico = [];
       void scriviAdAndrea("Fatto, ricominciamo da capo 🙂");
+      return;
+    }
+    // "Il codice non funziona": il codice Microsoft per far spedire le mail da info@
+    // dura 15 minuti. Il VPS ne chiede uno nuovo al prossimo giro (entro 2 minuti).
+    if (/^\/codice\b/.test(testo) || /\bcodice\b/i.test(testo)) {
+      codiceChiesto = true;
+      void scriviAdAndrea("Ok Andrea, ti mando un codice nuovo entro 2 minuti 🔑\nAppena arriva usalo subito: vale 15 minuti.");
       return;
     }
     if (/^\/oggi\b/.test(testo)) testo = "Chi mi ha scritto oggi e a chi devo ancora rispondere?";
