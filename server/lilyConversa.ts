@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import type { Express, Request, Response } from "express";
 import { getCsConversationsForUser, getCsMessagesForConversation } from "./db";
+import { conScribe } from "./_core/dreammapTrascrivi";
 
 const OWNER_USER_ID = 1;
 const PERCORSO_WEBHOOK = "/api/telegram/lily";
@@ -210,6 +211,26 @@ export async function attivaWebhookLily(): Promise<string> {
   return r.ok ? `attivato su @${username}` : `errore: ${r.description}`;
 }
 
+async function scaricaVocale(fileId: string): Promise<{ buf: Buffer; nome: string }> {
+  const f = await tg("getFile", { file_id: fileId });
+  const percorso = f.ok ? String(f.result?.file_path ?? "") : "";
+  if (!percorso) throw new Error("vocale non trovato");
+  const r = await fetch(`https://api.telegram.org/file/bot${token()}/${percorso}`);
+  if (!r.ok) throw new Error(`download ${r.status}`);
+  return { buf: Buffer.from(await r.arrayBuffer()), nome: percorso.split("/").pop() || "vocale.oga" };
+}
+
+/** ElevenLabs Scribe: le ore di trascrizione sono comprese nel piano Starter gia' pagato. */
+async function conElevenLabs(fileId: string): Promise<string> {
+  const chiave = process.env.ELEVENLABS_API_KEY;
+  if (!chiave) throw new Error("ELEVENLABS_API_KEY mancante");
+  const { buf, nome } = await scaricaVocale(fileId);
+  const mime = /\.(m4a|mp4)$/i.test(nome) ? "audio/mp4" : /\.mp3$/i.test(nome) ? "audio/mpeg" : "audio/ogg";
+  const r = await conScribe(chiave, buf, mime, "it", ["Lily", "Andrew", "DreamBrothers", "Shopify", "Zendrop", "Gelato"]);
+  if (!r.ok) throw new Error(`Scribe ${r.status}`);
+  return String(r.j?.text ?? "").trim();
+}
+
 /* ---------------- rotte ---------------- */
 
 function segretoOk(req: Request, res: Response): boolean {
@@ -240,10 +261,24 @@ export function registerLilyConversa(app: Express): void {
     const msg = (req.body ?? {}).message;
     if (!msg || String(msg.chat?.id) !== String(process.env.TELEGRAM_CHAT_ID)) return;
     let testo = String(msg.text ?? msg.caption ?? "").trim();
-    // Vocale: lo trascrive il VPS con Whisper (la chiave OpenAI di Jordan), non Railway.
+    // Vocale: prima ElevenLabs Scribe (gia' pagato nell'abbonamento), se non va lo
+    // trascrive il VPS con Whisper (la chiave OpenAI di Jordan) come riserva.
     const vocale = msg.voice ?? msg.audio ?? msg.video_note;
-    const vocaleId = !testo && vocale?.file_id ? String(vocale.file_id) : "";
-    if (vocaleId) testo = "🎙️ (vocale)";
+    let vocaleId = !testo && vocale?.file_id ? String(vocale.file_id) : "";
+    if (vocaleId) {
+      void tg("sendChatAction", { chat_id: process.env.TELEGRAM_CHAT_ID, action: "typing" });
+      const sentito = await conElevenLabs(vocaleId).catch((err) => {
+        console.warn("[lily] ElevenLabs non ha trascritto, passo a Whisper:", err);
+        return "";
+      });
+      if (sentito) {
+        testo = sentito;
+        vocaleId = "";
+        void scriviAdAndrea(`🎙️ Ho capito: "${sentito.slice(0, 500)}"`);
+      } else {
+        testo = "🎙️ (vocale)";
+      }
+    }
     if (!testo) {
       void scriviAdAndrea("Le foto ancora non le vedo 📷 Scrivimi o mandami un vocale!");
       return;
@@ -306,20 +341,14 @@ export function registerLilyConversa(app: Express): void {
   // VPS (care-chat) -> scarica l'audio di un vocale di Andrea (il token del bot resta qui).
   app.get("/api/care/lily-vocale", async (req: Request, res: Response) => {
     if (!segretoOk(req, res)) return;
-    const f = await tg("getFile", { file_id: String(req.query.f ?? "") });
-    const percorso = f.ok ? String(f.result?.file_path ?? "") : "";
-    if (!percorso) {
-      res.status(404).json({ error: "vocale non trovato" });
-      return;
+    try {
+      const { buf, nome } = await scaricaVocale(String(req.query.f ?? ""));
+      res.setHeader("content-type", "application/octet-stream");
+      res.setHeader("x-nome-file", nome);
+      res.send(buf);
+    } catch (err) {
+      res.status(502).json({ error: String(err).slice(0, 120) });
     }
-    const r = await fetch(`https://api.telegram.org/file/bot${token()}/${percorso}`);
-    if (!r.ok) {
-      res.status(502).json({ error: `download ${r.status}` });
-      return;
-    }
-    res.setHeader("content-type", "application/octet-stream");
-    res.setHeader("x-nome-file", percorso.split("/").pop() || "vocale.oga");
-    res.send(Buffer.from(await r.arrayBuffer()));
   });
 
   // Prova a mano / diagnosi: rimette il webhook e dice com'e' andata.

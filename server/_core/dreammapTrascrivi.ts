@@ -66,7 +66,7 @@ function paroleChiave(v: any): string[] {
   }
   return out;
 }
-async function conScribe(chiave: string, buf: Buffer, mime: string, lingua: string, parole: string[]): Promise<{ ok: boolean; status: number; j: any }> {
+export async function conScribe(chiave: string, buf: Buffer, mime: string, lingua: string, parole: string[]): Promise<{ ok: boolean; status: number; j: any }> {
   const prova = async (conParole: boolean) => {
     const fd = new FormData();
     fd.append("model_id", "scribe_v2");
