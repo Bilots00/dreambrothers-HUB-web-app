@@ -23,9 +23,9 @@ import { conScribe } from "./_core/dreammapTrascrivi";
 const OWNER_USER_ID = 1;
 const PERCORSO_WEBHOOK = "/api/telegram/lily";
 /** Se Lily (VPS) non risponde entro questo tempo, Andrea lo sa invece di aspettare nel vuoto. */
-const ATTESA_MASSIMA_MS = 60_000;
+const ATTESA_MASSIMA_MS = 90_000;
 /** Una domanda presa dal VPS ma senza risposta torna in coda dopo questo tempo. */
-const RIPROVA_DOPO_MS = 55_000;
+const RIPROVA_DOPO_MS = 180_000; // claude -p sul VPS puo' metterci fino a 2 minuti: niente doppioni
 
 /** vocale: file_id Telegram di un vocale, che il VPS scarica e trascrive con Whisper. */
 export type DomandaAndrea = { id: number; testo: string; quando: number; presaIl?: number; vocale?: string };
@@ -320,14 +320,18 @@ export function registerLilyConversa(app: Express): void {
     void tg("sendChatAction", { chat_id: process.env.TELEGRAM_CHAT_ID, action: "typing" });
     segna(`domanda #${d.id} in coda${d.vocale ? " (vocale)" : ""}`);
     svegliaLily.emit("domanda");
+    // Se Lily ci mette tanto, Andrea lo sa (niente riassunti della Inbox non richiesti):
+    // la risposta vera arriva comunque appena il VPS ha finito.
+    setTimeout(() => {
+      if (domande.has(d.id)) void scriviAdAndrea("⏳ Ci sto mettendo più del solito, ti rispondo appena ho finito.");
+    }, ATTESA_MASSIMA_MS).unref?.();
     setTimeout(() => {
       if (domande.has(d.id)) {
         domande.delete(d.id);
-        briefingInbox()
-          .then((voci) => scriviAdAndrea(riassuntoSenzaAi(voci)))
-          .catch(() => scriviAdAndrea("Andrea, ora non riesco a leggere la Inbox. Le notifiche dei clienti arrivano comunque normalmente."));
+        segna(`domanda #${d.id} senza risposta dopo 5 minuti`);
+        void scriviAdAndrea("Andrea, scusa: il mio cervello sul VPS non mi ha risposto 😕 Riprova tra poco, oppure chiedi a Jordan di controllare care-chat.");
       }
-    }, ATTESA_MASSIMA_MS).unref?.();
+    }, 5 * 60_000).unref?.();
   });
 
   // Lily (VPS) -> la risposta per Andrea.
