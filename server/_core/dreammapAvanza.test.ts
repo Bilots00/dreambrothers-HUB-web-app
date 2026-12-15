@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { chiaveTappa, tappeAperte, pulisciAvanza, vistaDopo, promemoriaTappe, domandaAvanza } from "./dreammapAvanza";
+import { oggiVuoto, chiaveTappa, tappeAperte, pulisciAvanza, vistaDopo, promemoriaTappe, domandaAvanza } from "./dreammapAvanza";
 
 /* BUG-374 (16/12/2026): la tappa "Creare la carta virtuale Revolut" restava aperta da venti giorni con le campagne gia' attive. */
 const VISTA = {
@@ -33,6 +33,17 @@ describe("quello che risponde il modello", () => {
     expect(pulisciAvanza({ chiuse: [{ n: 9, esito: "fatta" }, { n: 1, esito: "boh" }] }, aperte)).toBeNull();
     expect(pulisciAvanza({ chiuse: [{ n: 1, esito: "fatta" }, { n: 1, esito: "fatta" }] }, aperte)!.chiuse.length).toBe(1);
     expect(pulisciAvanza("testo", aperte)).toBeNull();
+  });
+});
+describe("oggi non resta vuoto", () => {
+  const l = [{ anello: "oggi", t: "Creare la carta Revolut (10 minuti)" }, { anello: "mese", t: "Accendere la campagna sulla gift card" }];
+  it("un passo del mese puo' scendere a oggi", () => {
+    const a = pulisciAvanza({ chiuse: [{ n: 1, esito: "fatta" }], oggi: { testo: "Gift card accesa", passi: ["Accendere la campagna sulla gift card (40 minuti)", "Creare la carta Revolut (10 minuti)"] } }, l)!;
+    expect(a.oggi!.passi).toEqual(["Accendere la campagna sulla gift card (40 minuti)"]);
+  });
+  it("si accorge che manca il passo dopo", () => {
+    expect(oggiVuoto(pulisciAvanza({ chiuse: [{ n: 1, esito: "fatta" }], oggi: null }, l), l)).toBe(true);
+    expect(oggiVuoto(null, l)).toBe(false);
   });
 });
 describe("la roadmap dopo", () => {

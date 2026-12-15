@@ -37,7 +37,7 @@ export function istruzioniAvanza(): string {
   return [
     "Sei il navigatore di DreamMap. La persona ha una roadmap verso il suo sogno e lavora fuori dall'app, con le sue AI, che scrivono cosa ha fatto. Tieni la roadmap al passo con il lavoro vero, come un navigatore che ricalcola dalla posizione di adesso.",
     "1. Guarda le TAPPE APERTE numerate e chiudi quelle che i resoconti mostrano alle spalle. \"fatta\": un resoconto la descrive finita, oppure racconta qualcosa che senza quella tappa non sarebbe possibile (una campagna che sta già spendendo vuol dire che il pagamento è già impostato). \"superata\": il lavoro è andato oltre e quella tappa non serve più. Nel dubbio lasciala aperta: meglio una tappa in più che una chiusa per sbaglio.",
-    "2. Se, chiuse quelle, per oggi non resta nessuna tappa aperta, scrivi \"oggi\": il traguardo di oggi in una frase e da 1 a 3 passi che vengono subito DOPO il lavoro raccontato, verso il traguardo del mese. Mai un passo già fatto o già aperto. Se per oggi resta qualcosa, \"oggi\" è null.",
+    "2. Se, chiuse quelle, per oggi non resta nessuna tappa aperta, scrivi \"oggi\": il traguardo di oggi in una frase e da 1 a 3 passi che vengono subito DOPO il lavoro raccontato, verso il traguardo del mese. Se la cosa giusta da fare adesso è già una tappa aperta di questa settimana o di questo mese, portala a oggi: il primo pezzo che si finisce in giornata. Mai un passo già fatto. Se per oggi resta qualcosa, \"oggi\" è null.",
     "3. \"settimana\" solo se il traguardo della settimana è raggiunto, superato o non c'entra con il sogno: il traguardo nuovo e da 2 a 4 passi. Altrimenti null.",
     "I passi. " + REGOLA_PASSO_AVANZA_BREVE + " Ogni passo è una frase intera con il verbo all'infinito all'inizio e i minuti fra parentesi alla fine.",
     "Usa solo fatti scritti nei resoconti: non inventare numeri, nomi o risultati. \"perche\": una frase corta con il tu, che dice quale lavoro la chiude. In italiano, senza due punti, mai il trattino lungo.",
@@ -73,14 +73,22 @@ export function pulisciAvanza(j: any, aperte: { anello: string; t: string }[]): 
     if (!a || visti.has(n) || (c.esito !== "fatta" && c.esito !== "superata")) continue;
     visti.add(n); chiuse.push({ tappa: a.t, esito: c.esito, perche: pulito(c.perche, 200) });
   }
-  const gia = new Set(aperte.map((a) => chiaveTappa(a.t)));
+  /* un passo della settimana o del mese puo' scendere a oggi: si scartano solo quelli appena chiusi e quelli gia' nello stesso anello */
+  const gia = (anelli: string[]) => new Set(aperte.filter((a, i) => visti.has(i + 1) || anelli.includes(a.anello)).map((a) => chiaveTappa(a.t)));
   const out: Avanza = { chiuse };
   /* i passi nuovi di oggi arrivano solo se oggi e' rimasto davvero vuoto: una lista che cresce da sola non e' un navigatore */
   const restaOggi = aperte.some((a, i) => a.anello === "oggi" && !visti.has(i + 1));
-  if (!restaOggi) { const o = anello(j.oggi, gia, 1, 3); if (o) out.oggi = o; }
-  const s = anello(j.settimana, gia, 2, 4); if (s) out.settimana = s;
+  if (!restaOggi) { const o = anello(j.oggi, gia(["oggi"]), 1, 3); if (o) out.oggi = o; }
+  const s = anello(j.settimana, gia(["oggi", "settimana"]), 2, 4); if (s) out.settimana = s;
   return chiuse.length || out.oggi || out.settimana ? out : null;
 }
+/** Chiuse quelle tappe, per oggi non resta niente e il modello non ha scritto il passo dopo: glielo si chiede da solo. */
+export function oggiVuoto(a: Avanza | null, aperte: { anello: string; t: string }[]): boolean {
+  if (a?.oggi) return false;
+  const via = new Set((a?.chiuse || []).map((c) => chiaveTappa(c.tappa)));
+  return !aperte.some((x) => x.anello === "oggi" && !via.has(chiaveTappa(x.t)));
+}
+export const CHIEDI_OGGI = "\n\nLe tappe di oggi sono tutte finite. Rispondi con \"chiuse\" vuoto e con \"oggi\" OBBLIGATORIO: il traguardo di oggi e da 1 a 3 passi che fanno avanzare verso il traguardo del mese, partendo dal punto a cui è arrivato il lavoro. Se il traguardo della settimana non è un vero traguardo del sogno, scrivi anche \"settimana\".";
 /** La roadmap che si vede, dopo questo avanzamento: cosi' leggi_piano la racconta giusta anche prima che il telefono si riapra. */
 export function vistaDopo(vista: any, a: Avanza): any {
   const via = new Set(a.chiuse.map((c) => chiaveTappa(c.tappa))), v = { ...(vista || {}) };

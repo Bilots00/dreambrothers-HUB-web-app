@@ -9,7 +9,7 @@ import { REGOLA_PASSO_AVANZA_BREVE } from "./dreammapRegolaPassi";
 /* app 0.9.402 (BUG-255): per un sogno di business, Promote, Deliver, Build e la domanda sull'obiettivo */
 import { REGOLA_ROADMAP_BUSINESS_BREVE } from "./dreammapRegolaBusiness";
 /* app 0.9.410 (BUG-374): il lavoro registrato fa avanzare la roadmap */
-import { tappeAperte, istruzioniAvanza, domandaAvanza, pulisciAvanza, vistaDopo, promemoriaTappe, chiaveTappa, type Avanza } from "./dreammapAvanza";
+import { CHIEDI_OGGI, oggiVuoto, tappeAperte, istruzioniAvanza, domandaAvanza, pulisciAvanza, vistaDopo, promemoriaTappe, chiaveTappa, type Avanza } from "./dreammapAvanza";
 
 /* DreamMap: IL PONTE CON LE ALTRE AI (app 0.9.333).
  *
@@ -167,13 +167,20 @@ export async function avanzaOra(chiave: string): Promise<Avanza | null> {
   const l = await rows(sql`SELECT fonte, testo, minuti, DATE_FORMAT(createdAt, '%d/%m alle %H:%i') AS g FROM focuslock_ponte_log WHERE chiave = ${chiave} AND createdAt > (NOW() - INTERVAL 21 DAY) ORDER BY id DESC LIMIT 40`);
   const v = await rows(sql`SELECT tappa, prova, fatta, DATE_FORMAT(createdAt, '%d/%m') AS g FROM focuslock_ponte_verifiche WHERE chiave = ${chiave} AND createdAt > (NOW() - INTERVAL 30 DAY) ORDER BY id DESC LIMIT 20`);
   if (!l.length && !v.length) return null;
-  const j = await giudicaGemini(istruzioniAvanza(), domandaAvanza({
+  const domanda = domandaAvanza({
     vista, aperte, adesso: new Date().toLocaleString("it-IT", { timeZone: "Europe/Rome", weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }),
     resoconti: l.map((x: any) => "[" + String(x.g) + ", " + String(x.fonte) + (Number(x.minuti) ? ", " + Number(x.minuti) + " minuti" : "") + "] " + testoPulito(x.testo, 500)),
     conferme: v.map((x: any) => "[" + String(x.g) + (Number(x.fatta) ? ", finita" : ", solo cominciata") + "] " + testoPulito(x.tappa, 240) + " Prova: " + testoPulito(x.prova, 400)),
-  }), 1200);
+  });
+  const j = await giudicaGemini(istruzioniAvanza(), domanda, 1200);
   if (!j || j === "spento") return null;
-  const a = pulisciAvanza(j, aperte);
+  let a = pulisciAvanza(j, aperte);
+  if (oggiVuoto(a, aperte)) {
+    const dopo = vistaDopo(vista, a || { chiuse: [] });
+    const j2 = await giudicaGemini(istruzioniAvanza(), domanda + (a?.chiuse.length ? "\n\nAPPENA CHIUSE:\n" + a.chiuse.map((c) => "- " + c.tappa).join("\n") : "") + CHIEDI_OGGI, 1200);
+    const b = j2 && j2 !== "spento" ? pulisciAvanza({ oggi: (j2 as any).oggi, settimana: (j2 as any).settimana }, tappeAperte(dopo)) : null;
+    if (b) a = { chiuse: a?.chiuse || [], oggi: b.oggi, settimana: a?.settimana || b.settimana };
+  }
   console.log("[ponte] avanzamento:", a ? a.chiuse.length + " chiuse, oggi " + (a.oggi?.passi.length || 0) + ", settimana " + (a.settimana?.passi.length || 0) : "niente da cambiare");
   if (a) await salvaAvanza(chiave, vista, a);
   return a;
