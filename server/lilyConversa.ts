@@ -222,23 +222,46 @@ export async function trascriviVocale(fileId: string): Promise<string> {
   if (!r.ok) throw new Error(`download ${r.status}`);
   const buf = Buffer.from(await r.arrayBuffer());
   const mime = /\.(m4a|mp4)$/i.test(percorso) ? "audio/mp4" : /\.mp3$/i.test(percorso) ? "audio/mpeg" : "audio/ogg";
-  const chiave = process.env.GEMINI_API_KEY || process.env.AGENT_GEMINI_KEY;
-  if (!chiave) throw new Error("chiave Gemini mancante");
-  const modello = "gemini-2.5-flash"; // nel piano gratuito di AI Studio, capisce l'audio
-  const g = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modello}:generateContent`, {
-    method: "POST",
-    headers: { "x-goog-api-key": chiave, "content-type": "application/json" },
-    body: JSON.stringify({
-      contents: [{ role: "user", parts: [
-        { inlineData: { mimeType: mime, data: buf.toString("base64") } },
-        { text: "Trascrivi questo vocale parola per parola (di solito in italiano), con la punteggiatura giusta. Solo il testo, niente commenti." },
-      ] }],
-      generationConfig: { temperature: 0, maxOutputTokens: 2000 },
-    }),
-  });
-  const j: any = await g.json().catch(() => ({}));
-  if (!g.ok) throw new Error(`Gemini ${g.status} ${String(j?.error?.message ?? "").slice(0, 120)}`);
-  return (j?.candidates?.[0]?.content?.parts ?? []).map((p: any) => p.text ?? "").join("").trim();
+  return chiediGemini([
+    { inlineData: { mimeType: mime, data: buf.toString("base64") } },
+    { text: "Trascrivi questo vocale parola per parola (di solito in italiano), con la punteggiatura giusta. Solo il testo, niente commenti." },
+  ]);
+}
+
+/** Chiavi Gemini gratuite (AI Studio) gia' su Railway: mai quella di DreamMap. */
+function chiaviGemini(): { nome: string; chiave: string }[] {
+  const out: { nome: string; chiave: string }[] = [];
+  for (const nome of ["GEMINI_API_KEY", "AGENT_GEMINI_KEY", "TEE_AI_GEMINI_KEY"]) {
+    const chiave = process.env[nome];
+    if (chiave && !out.some((x) => x.chiave === chiave)) out.push({ nome, chiave });
+  }
+  return out;
+}
+const MODELLI_GEMINI = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"];
+
+async function chiediGemini(parts: unknown[], diag?: string[]): Promise<string> {
+  const errori: string[] = [];
+  for (const { nome, chiave } of chiaviGemini()) {
+    for (const modello of MODELLI_GEMINI) {
+      try {
+        const g = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modello}:generateContent`, {
+          method: "POST",
+          headers: { "x-goog-api-key": chiave, "content-type": "application/json" },
+          body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { temperature: 0, maxOutputTokens: 2000 } }),
+        });
+        const j: any = await g.json().catch(() => ({}));
+        const testo = (j?.candidates?.[0]?.content?.parts ?? []).map((p: any) => p.text ?? "").join("").trim();
+        const riga = `${nome} ${modello}: ${g.status} ${g.ok ? "ok" : String(j?.error?.message ?? "").slice(0, 140)}`;
+        diag?.push(riga);
+        if (g.ok && testo) return testo;
+        errori.push(riga);
+        if (g.status === 400 && /api key/i.test(String(j?.error?.message))) break; // chiave non valida: inutile provare altri modelli
+      } catch (err) {
+        errori.push(`${nome} ${modello}: ${String(err).slice(0, 100)}`);
+      }
+    }
+  }
+  throw new Error(errori.join(" | ") || "nessuna chiave Gemini");
 }
 
 /* ---------------- rotte ---------------- */
@@ -272,12 +295,14 @@ export function registerLilyConversa(app: Express): void {
     if (!msg || String(msg.chat?.id) !== String(process.env.TELEGRAM_CHAT_ID)) return;
     let testo = String(msg.text ?? msg.caption ?? "").trim();
     const vocale = msg.voice ?? msg.audio ?? msg.video_note;
+    let erroreVocale = "";
     if (!testo && vocale?.file_id) {
       void tg("sendChatAction", { chat_id: process.env.TELEGRAM_CHAT_ID, action: "typing" });
       try {
         testo = await trascriviVocale(String(vocale.file_id));
       } catch (err) {
         console.warn("[lily] vocale non trascritto:", err);
+        erroreVocale = String(err).slice(0, 200);
       }
       if (!testo) {
         void scriviAdAndrea("Andrea, non sono riuscita a capire il vocale 🎙️ Me lo riscrivi in due parole?");
@@ -335,6 +360,16 @@ export function registerLilyConversa(app: Express): void {
     storico = aggiungiAStorico(storico, { da: "lily", testo });
     const ok = await scriviAdAndrea(testo);
     res.json({ success: ok, giaScaduta: !d });
+  });
+
+  // Diagnosi: quali chiavi/modelli Gemini rispondono (nessuna chiave mostrata).
+  app.get("/api/care/lily-gemini", async (req: Request, res: Response) => {
+    if (!segretoOk(req, res)) return;
+    const diag: string[] = [];
+    try {
+      await chiediGemini([{ text: "Rispondi solo: ok" }], diag);
+    } catch { /* il dettaglio e' in diag */ }
+    res.json({ diag });
   });
 
   // Prova a mano / diagnosi: rimette il webhook e dice com'e' andata.
