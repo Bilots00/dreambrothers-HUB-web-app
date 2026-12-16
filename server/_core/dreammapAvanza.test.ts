@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { oggiVuoto, chiaveTappa, tappeAperte, pulisciAvanza, vistaDopo, promemoriaTappe, domandaAvanza } from "./dreammapAvanza";
+import { oggiVuoto, chiaveTappa, tappeAperte, pulisciAvanza, vistaDopo, promemoriaTappe, domandaAvanza, istruzioniAvanza } from "./dreammapAvanza";
 
 /* BUG-374 (16/12/2026): la tappa "Creare la carta virtuale Revolut" restava aperta da venti giorni con le campagne gia' attive. */
 const VISTA = {
@@ -57,4 +57,21 @@ describe("la roadmap dopo", () => {
     expect(promemoriaTappe(aperte)).toContain("Revolut"); expect(promemoriaTappe([])).toContain("scrivi_roadmap");
     expect(domandaAvanza({ vista: VISTA, aperte, resoconti: [], conferme: [], adesso: "oggi" })).toContain("1. [oggi] Creare la carta");
   });
+});
+
+describe("la giornata raccontata da DreamMap, senza AI collegate (app 0.9.411, BUG-388)", () => {
+  const vista = { fonte: "app", sogno: "Un negozio che vende ogni giorno", mese: { testo: "Le prime 20 vendite", passi: [] }, oggi: { testo: "La scheda", passi: ["Scrivere la scheda della gift card (40 minuti)"] } };
+  const base = { vista, aperte: tappeAperte(vista), resoconti: [], conferme: [], adesso: "mercoledì 16 dicembre 22:10" };
+  it("il racconto e il telefono arrivano al modello, e la sera i passi sono per domani", () => {
+    const d = domandaAvanza({ ...base, racconto: ["Ho finito la scheda"], telefono: ["Full Focus di 50 minuti su: la scheda"], sera: true });
+    expect(d).toContain("QUELLO CHE RACCONTA LEI:\n- Ho finito la scheda");
+    expect(d).toContain("DAL TELEFONO:\n- Full Focus di 50 minuti");
+    expect(d).toContain("sono quelli di domani");
+    expect(d).toContain("Traguardo della settimana: (manca)");
+  });
+  it("senza racconto e senza telefono la domanda resta quella di prima", () => {
+    const d = domandaAvanza(base);
+    expect(d).not.toContain("RACCONTA LEI"); expect(d).not.toContain("DAL TELEFONO"); expect(d).not.toContain("quelli di domani");
+  });
+  it("una sessione di Full Focus da sola non chiude una tappa", () => { expect(istruzioniAvanza()).toMatch(/da sola non chiude niente/); });
 });

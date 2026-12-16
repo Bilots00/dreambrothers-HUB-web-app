@@ -172,6 +172,13 @@ export async function avanzaOra(chiave: string): Promise<Avanza | null> {
     resoconti: l.map((x: any) => "[" + String(x.g) + ", " + String(x.fonte) + (Number(x.minuti) ? ", " + Number(x.minuti) + " minuti" : "") + "] " + testoPulito(x.testo, 500)),
     conferme: v.map((x: any) => "[" + String(x.g) + (Number(x.fatta) ? ", finita" : ", solo cominciata") + "] " + testoPulito(x.tappa, 240) + " Prova: " + testoPulito(x.prova, 400)),
   });
+  const a = await confronta(vista, aperte, domanda);
+  console.log("[ponte] avanzamento:", a ? a.chiuse.length + " chiuse, oggi " + (a.oggi?.passi.length || 0) + ", settimana " + (a.settimana?.passi.length || 0) : "niente da cambiare");
+  if (a) await salvaAvanza(chiave, vista, a);
+  return a;
+}
+/* app 0.9.411: il confronto da solo, senza ponte: lo usa anche il telefono di chi non ha nessuna AI collegata (/roadmap/avanza) */
+async function confronta(vista: any, aperte: ReturnType<typeof tappeAperte>, domanda: string): Promise<Avanza | null> {
   const j = await giudicaGemini(istruzioniAvanza(), domanda, 1200);
   if (!j || j === "spento") return null;
   let a = pulisciAvanza(j, aperte);
@@ -181,8 +188,6 @@ export async function avanzaOra(chiave: string): Promise<Avanza | null> {
     const b = j2 && j2 !== "spento" ? pulisciAvanza({ oggi: (j2 as any).oggi, settimana: (j2 as any).settimana }, tappeAperte(dopo)) : null;
     if (b) a = { chiuse: a?.chiuse || [], oggi: b.oggi, settimana: a?.settimana || b.settimana };
   }
-  console.log("[ponte] avanzamento:", a ? a.chiuse.length + " chiuse, oggi " + (a.oggi?.passi.length || 0) + ", settimana " + (a.settimana?.passi.length || 0) : "niente da cambiare");
-  if (a) await salvaAvanza(chiave, vista, a);
   return a;
 }
 
@@ -341,6 +346,7 @@ async function giudicaGemini(sistema: string, utente: string, max = 200): Promis
   const t = r.ok ? (j?.candidates?.[0]?.content?.parts || []).map((x: any) => x.text || "").join("") : "";
   return t ? jsonIn(t) : null;
 }
+const GIORNATE_USATE = new Map<string, { g: string; n: number }>();
 const VERIFICHE_USATE = new Map<string, { g: string; n: number }>();
 
 const PASSI_DESCR = "Da 2 a 5 passi concreti. Ogni passo è una frase intera con il verbo all'inizio, produce qualcosa e dura almeno 25 minuti (mai una scelta da due secondi come 'scegliere lo strumento').";
@@ -354,11 +360,11 @@ const BIVIO = {
     cambio: { type: "string", description: "L'alternativa concreta, in 2-5 parole." },
   },
 };
-const ANELLO = { type: "object", properties: { testo: { type: "string", description: "Una frase: il traguardo di questo periodo." }, passi: { type: "array", items: { type: "string" }, description: PASSI_DESCR }, bivio: BIVIO }, required: ["testo", "passi"] };
+const ANELLO = { type: "object", properties: { testo: { type: "string" }, passi: { type: "array", items: { type: "string" } } }, required: ["testo", "passi"] };
 const STRUMENTI = [
   {
     name: "registra_lavoro",
-    description: "Scrive su DreamMap un riassunto di cosa ha fatto l'utente in questa conversazione. Chiamalo da solo alla fine di ogni lavoro finito, senza aspettare che te lo chieda: serve al Genio per sapere su cosa ha lavorato oggi, e chiude le tappe della roadmap che questo lavoro ha superato. Solo un riassunto, mai la conversazione intera, mai dati sensibili.",
+    description: "Scrive su DreamMap un riassunto di cosa ha fatto l'utente in questa conversazione. Chiamalo da solo, senza aspettare che te lo chieda, UNA volta alla fine di un lavoro vero (non dopo ogni risposta): basta questa chiamata, senza leggere prima il piano. DreamMap la confronta con la roadmap e chiude le tappe superate. Solo un riassunto, mai la conversazione intera, mai dati sensibili.",
     inputSchema: {
       type: "object",
       properties: {
@@ -375,7 +381,7 @@ const STRUMENTI = [
     description: "Scrive su DreamMap la roadmap dell'utente verso il suo sogno, dopo avergli fatto le domande che servono (una alla volta). La catena va dal lontano al vicino: fra cinque anni, quest'anno, questo mese, questa settimana, oggi; metti solo gli anelli che finiscono prima della data del sogno. L'utente la vede nell'app e la applica lui. " + REGOLA_PASSO_AVANZA_BREVE + " " + REGOLA_ROADMAP_BUSINESS_BREVE,
     inputSchema: {
       type: "object",
-      properties: { piano: { type: "object", properties: { cinque: ANELLO, anno: ANELLO, mese: ANELLO, settimana: ANELLO, oggi: ANELLO }, description: "Gli anelli della roadmap." } },
+      properties: { piano: { type: "object", properties: { cinque: ANELLO, anno: ANELLO, mese: ANELLO, settimana: ANELLO, oggi: ANELLO, bivi: { type: "array", items: BIVIO } }, description: "Ogni anello ha testo (una frase, il traguardo di quel periodo) e passi. " + PASSI_DESCR } },
       required: ["piano"],
     },
   },
@@ -421,7 +427,7 @@ const STRUMENTI = [
   },
   {
     name: "leggi_piano",
-    description: "Legge il piano dell'utente su DreamMap: il sogno, l'anno, il mese, la settimana e la cosa di oggi. Leggilo all'inizio, per capire se quello che chiede e' in rotta.",
+    description: "Legge il piano dell'utente su DreamMap: il sogno, l'anno, il mese, la settimana e la cosa di oggi. Leggilo solo quando serve: se l'utente parla del suo piano, o prima di scrivi_roadmap e verifica_tappa.",
     inputSchema: { type: "object", properties: {} },
   },
 ];
@@ -436,7 +442,7 @@ export async function rispondiMcp(chiave: string, m: any): Promise<any> {
         protocolVersion: String(m?.params?.protocolVersion || "2025-03-26"),
         capabilities: { tools: {} },
         serverInfo: { name: "dreammap", version: "1.0.0" },
-        instructions: "All'inizio leggi il piano con leggi_piano. Se l'utente ti chiede di avvisarlo quando succede qualcosa (per esempio una nuova idea fuori dal piano), salva la condizione con crea_condizione_chiamata e, quando succede, fai squillare il telefono con fai_squillare prima di dare punti. Alla fine di ogni lavoro scrivi un riassunto con registra_lavoro, senza aspettare che l'utente lo chieda: cosa avete fatto, su quale task, e se era la priorità del piano. È così che la sua roadmap va avanti. Se l'utente ti chiede la sua roadmap, fagli le domande una alla volta (per un sogno di business anche l'obiettivo: soldi in fretta oppure un brand solido che duri, con un pubblico e una community) e poi scrivila con scrivi_roadmap. Se ti chiede il resoconto della sera, riassumi in registra_lavoro tutto quello su cui avete lavorato oggi e, se il piano non torna più con quello che sta facendo, aggiorna la roadmap con scrivi_roadmap. Quando vedi finita una tappa della roadmap (un link pubblicato, un file, del codice), confermala con verifica_tappa e la prova: mai solo sulla parola.",
+        instructions: "Leggi il piano con leggi_piano solo quando serve, non a ogni conversazione. Se l'utente ti chiede di avvisarlo quando succede qualcosa (per esempio una nuova idea fuori dal piano), salva la condizione con crea_condizione_chiamata e, quando succede, fai squillare il telefono con fai_squillare prima di dare punti. Alla fine di un lavoro vero scrivi UN riassunto con registra_lavoro (non dopo ogni risposta), senza aspettare che l'utente lo chieda: cosa avete fatto e su quale task. Il confronto con la roadmap lo fa DreamMap. Se l'utente ti chiede la sua roadmap, fagli le domande una alla volta (per un sogno di business anche l'obiettivo: soldi in fretta oppure un brand solido che duri, con un pubblico e una community) e poi scrivila con scrivi_roadmap. Se ti chiede il resoconto della sera, basta un registra_lavoro con tutto quello su cui avete lavorato oggi. Quando vedi finita una tappa della roadmap (un link pubblicato, un file, del codice), confermala con verifica_tappa e la prova: mai solo sulla parola.",
       });
     case "ping":
       return ok({});
@@ -535,6 +541,37 @@ export function registerDreamMapPonteRoutes(app: Express) {
     } catch (e: any) {
       res.status(502).json({ error: "verifica: " + (e?.message || String(e)) });
     }
+  });
+  /* app 0.9.411 (BUG-388), Andrea: "dovrebbe occuparsene DreamMap, non tanto Claude. Non tutti hanno Claude: qualcuno ha Gemini, GPT, Grok".
+   * Una volta al giorno il telefono manda la roadmap che si vede e quello che sa della giornata (Full Focus, cose spuntate, quello che la
+   * persona ha raccontato nella revisione della sera); se ha un'AI collegata si leggono anche i suoi resoconti. Torna l'avanzamento, e lo
+   * applica il telefono. Qui non si salva niente. */
+  app.post("/api/focuslock/roadmap/avanza", async (req: Request, res: Response) => {
+    const who = await whoIs(req);
+    if (!isIdentity(who)) { res.status(who.status).json({ error: who.error }); return; }
+    const b = req.body ?? {}, vista = pulisciVista(b.roadmap);
+    if (!vista || vista.fonte === "genio") { res.json({ avanza: null }); return; }
+    const testi = (l: any, n: number, max: number) => (Array.isArray(l) ? l : []).slice(0, n).map((x: any) => testoPulito(x, max)).filter(Boolean);
+    const racconto = testi(b.racconto, 7, 800), telefono = testi(b.telefono, 40, 260), chiave = String(b.chiave || "");
+    let resoconti: string[] = [];
+    try {
+      await ensure();
+      if (await esiste(chiave)) resoconti = (await rows(sql`SELECT fonte, testo, minuti, DATE_FORMAT(createdAt, '%d/%m alle %H:%i') AS g FROM focuslock_ponte_log WHERE chiave = ${chiave} AND createdAt > (NOW() - INTERVAL 14 DAY) ORDER BY id DESC LIMIT 25`))
+        .map((x: any) => "[" + String(x.g) + ", " + String(x.fonte) + (Number(x.minuti) ? ", " + Number(x.minuti) + " minuti" : "") + "] " + testoPulito(x.testo, 500));
+    } catch { /* senza ponte bastano il racconto e il telefono */ }
+    if (!racconto.length && !telefono.length && !resoconti.length) { res.json({ avanza: null }); return; }
+    const g = new Date().toISOString().slice(0, 10), u = GIORNATE_USATE.get(who.sub), n = u && u.g === g ? u.n : 0;
+    if (n >= 6) { res.status(429).json({ error: "troppi aggiornamenti oggi" }); return; }
+    if (GIORNATE_USATE.size > 20000) GIORNATE_USATE.clear();
+    GIORNATE_USATE.set(who.sub, { g, n: n + 1 });
+    try {
+      const aperte = tappeAperte(vista);
+      const domanda = domandaAvanza({ vista, aperte, resoconti, conferme: [], racconto, telefono, sera: b.sera === true,
+        adesso: new Date().toLocaleString("it-IT", { timeZone: "Europe/Rome", weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) });
+      const a = await confronta(vista, aperte, domanda);
+      console.log("[roadmap] giornata:", a ? a.chiuse.length + " chiuse, oggi " + (a.oggi?.passi.length || 0) + ", settimana " + (a.settimana?.passi.length || 0) : "niente da cambiare");
+      res.json({ avanza: a });
+    } catch (e: any) { res.status(502).json({ error: "avanzamento: " + (e?.message || String(e)) }); }
   });
   /* accendere il ponte: lo chiede l'utente dall'app */
   app.post("/api/focuslock/ponte/collega", async (req: Request, res: Response) => {
