@@ -1,5 +1,7 @@
 import { refreshResearch } from "../researchService";
 import { refreshAllWatchlistChannels } from "../watchlistService";
+import { giornoDi } from "../socialDashboard";
+import { rapportoMensile } from "../socialDashboardService";
 import { insertSocialChatMessage, getAllUserSettings } from "../db";
 import { runAllStoresCycle, enrichPendingMarketChanges } from "../marketIntelService";
 import { runAllEtsyShops } from "../etsyService";
@@ -80,7 +82,14 @@ export function registerDailySchedules() {
 
   scheduleDaily(8, 45, "watchlist-refresh", async () => {
     const r = await refreshAllWatchlistChannels(OWNER_USER_ID);
-    console.log(`[Scheduler] watchlist: ${r.refreshed} canali aggiornati, ${r.errors.length} errori`);
+    console.log(`[Scheduler] watchlist: ${r.refreshed} canali aggiornati, ${r.fermi} fermi, ${r.errors.length} errori`);
+  });
+
+  // Dashboard social: il rapporto mensile lo scrive il Social Media Manager (primo del mese)
+  scheduleDaily(9, 20, "social-rapporto", async () => {
+    if (giornoDi(new Date()).endsWith("-01") && (await rapportoMensile(OWNER_USER_ID))) {
+      console.log("[Scheduler] rapporto social richiesto all'agente");
+    }
   });
 
   scheduleDaily(9, 0, "research-refresh", async () => {

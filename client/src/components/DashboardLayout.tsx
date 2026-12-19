@@ -54,7 +54,8 @@ const SOCIAL_ITEMS = [
   { icon: PenSquare, label: "Crea Post", path: "/social/create", description: "Organic Contents LAB" },
   { icon: Calendar, label: "Calendario", path: "/social/calendar", description: "Piano mensile & annuale" },
   { icon: ClipboardList, label: "Bozze", path: "/social/drafts", description: "Bozze da revisionare" },
-  { icon: Radar, label: "Watchlist", path: "/social/watchlist", description: "Canali competitor & outlier" },
+  { icon: BarChart3, label: "Dashboard", path: "/social/dashboard", description: "Chi cresce e cosa funziona" },
+  { icon: Radar, label: "Watchlist", path: "/social/watchlist", description: "Canali che segui e ricerca creator" },
 ];
 
 const SEO_ITEMS = [

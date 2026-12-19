@@ -10,6 +10,8 @@ import {
   json,
   bigint,
   uniqueIndex,
+  index,
+  primaryKey,
   mediumtext,
   customType,
 } from "drizzle-orm/mysql-core";
@@ -423,6 +425,7 @@ export const watchlistVideos = mysqlTable("watchlist_videos", {
   comments: bigint("comments", { mode: "number" }).default(0).notNull(),
   shares: bigint("shares", { mode: "number" }).default(0).notNull(),
   durationSec: int("durationSec"),
+  mediaType: varchar("mediaType", { length: 16 }), // reel | carosello | foto | video | short
   // engagement = (likes+comments+shares)/views; outlier = views / mediana canale
   engagementRate: decimal("engagementRate", { precision: 8, scale: 4 }),
   outlierScore: decimal("outlierScore", { precision: 8, scale: 2 }),
@@ -440,6 +443,31 @@ export const watchlistVideos = mysqlTable("watchlist_videos", {
 ]);
 
 export type WatchlistVideo = typeof watchlistVideos.$inferSelect;
+
+// Una riga al giorno: senza questa storia non si sa quanti follower e quante
+// visualizzazioni sono arrivati in un periodo. "day" e' il giorno italiano.
+export const watchlistChannelDays = mysqlTable("watchlist_channel_days", {
+  channelId: int("channelId").notNull(),
+  day: varchar("day", { length: 10 }).notNull(),
+  followers: bigint("followers", { mode: "number" }).default(0).notNull(),
+}, (t) => [primaryKey({ columns: [t.channelId, t.day] })]);
+
+export const watchlistVideoDays = mysqlTable("watchlist_video_days", {
+  videoId: int("videoId").notNull(),
+  day: varchar("day", { length: 10 }).notNull(),
+  channelId: int("channelId").notNull(),
+  views: bigint("views", { mode: "number" }).default(0).notNull(),
+  capturedAt: timestamp("capturedAt").notNull(),
+}, (t) => [primaryKey({ columns: [t.videoId, t.day] }), index("idx_watch_vday_channel").on(t.channelId, t.day)]);
+
+// Il rapporto scritto da Claude: argomenti, hook, formati, scrittura, formula, esecuzione.
+export const watchlistReports = mysqlTable("watchlist_reports", {
+  id: int("id").autoincrement().primaryKey(),
+  userId: int("userId").notNull(),
+  channelId: int("channelId"), // null = tutta la watchlist
+  contentJson: json("contentJson").notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+}, (t) => [index("idx_watch_report").on(t.userId, t.channelId, t.createdAt)]);
 
 // ─── SEO & Research: feed di market intelligence (replica dashboard WeAreMarketers) ─
 // Notizie/conversazioni/trend da Reddit, Google News, Google Trends, Substack (+

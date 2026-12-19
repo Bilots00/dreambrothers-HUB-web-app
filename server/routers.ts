@@ -40,6 +40,9 @@ import { dreamTeamStanza, dreamTeamAgenti, dreamTeamInvia } from "./dreamTeam";
 import { musicRouter } from "./music/router";
 import { statoPubblicazione, mettiInCoda, togliDallaCoda, eseguiCicloPubblicazione, statoToken, PIATTAFORME_PUBBLICABILI } from "./socialPublishStore";
 import { getApifyBudget } from "./apifyBudget";
+import { statoInstagram } from "./instagramMeta";
+import { cercaCreator, anteprimaCreator } from "./creatorSearch";
+import { dashboardSocial, ultimoRapporto, chiediRapporto } from "./socialDashboardService";
 import {
   refreshResearch, enrichPendingResearch, generateContentFromResearch,
   getResearchConfig, saveResearchConfig,
@@ -781,6 +784,27 @@ export const appRouter = router({
   watchlist: router({
     apifyBudget: protectedProcedure.query(async () => getApifyBudget()),
 
+    // Instagram si legge con l'app Meta: qui si sa se oggi funziona e, se no, perche'
+    statoInstagram: protectedProcedure.query(async () => statoInstagram()),
+
+    cerca: protectedProcedure
+      .input(z.object({ testo: z.string().trim().min(2).max(80), platform: z.enum(["youtube", "instagram", "tiktok"]) }))
+      .mutation(async ({ input }) => cercaCreator(input.testo, input.platform)),
+
+    anteprima: protectedProcedure
+      .input(z.object({ handle: z.string().min(1).max(100), platform: z.enum(["youtube", "instagram", "tiktok"]) }))
+      .mutation(async ({ input }) => anteprimaCreator(input.platform, input.handle)),
+
+    dashboard: protectedProcedure
+      .input(z.object({ channelId: z.number().optional(), giorni: z.number().int().min(0).max(365).default(30) }))
+      .query(async ({ ctx, input }) => dashboardSocial(ctx.user.id, input.channelId, input.giorni)),
+
+    rapporto: protectedProcedure.input(z.object({ channelId: z.number().nullable() }))
+      .query(async ({ ctx, input }) => ultimoRapporto(ctx.user.id, input.channelId)),
+
+    chiediRapporto: protectedProcedure.input(z.object({ channelId: z.number().nullable() }))
+      .mutation(async ({ ctx, input }) => { await chiediRapporto(ctx.user.id, input.channelId); return { success: true } as const; }),
+
     list: protectedProcedure.query(async ({ ctx }) => {
       const [channels, stats] = await Promise.all([
         getWatchlistChannels(ctx.user.id),
@@ -815,7 +839,7 @@ export const appRouter = router({
       if (input.id) {
         const ch = await getWatchlistChannelById(input.id);
         if (!ch || ch.userId !== ctx.user.id) throw new Error("Canale non trovato");
-        return refreshWatchlistChannel(input.id);
+        return refreshWatchlistChannel(input.id, { manuale: true });
       }
       return refreshAllWatchlistChannels(ctx.user.id);
     }),

@@ -5,17 +5,20 @@
 import {
   findWatchlistChannel, insertWatchlistChannel, updateWatchlistChannel,
   getWatchlistChannelById, getWatchlistChannels, upsertWatchlistVideo,
-  getWatchlistVideoViews, setWatchlistVideoOutlier, getMetaAccountsByUserId,
+  getWatchlistVideoViews, setWatchlistVideoOutlier, saveWatchlistDay, lastWatchlistFetch,
 } from "./db";
-import { getInstagramBusinessId, instagramBusinessDiscovery } from "./metaApi";
+import { leggiInstagramViaMeta, traduciErroreMeta, type ErroreInstagramMeta } from "./instagramMeta";
+import { giornoDi, spostaGiorno } from "./socialDashboard";
 import {
-  parseChannelInput, fetchChannel, computeOutlierScores, computeEngagementRate,
+  parseChannelInput, fetchChannel, outlierCanale, computeEngagementRate, tipoDaUrl,
   fetchInstagramViaApify, fetchTikTokViaApify, hasApifyToken,
   type WatchPlatform, type FetchedChannel, type FetchedVideo,
 } from "./watchlist";
 
 const OUTLIER_WINDOW_DAYS = 90;
 const REFRESH_CONCURRENCY = 3;
+// Gli account che passano da Apify costano: da soli si aggiornano una volta a settimana.
+const GIORNI_FRA_LETTURE_A_PAGAMENTO = 7;
 
 /** Normalizzazione handle unica per add e ingest (evita canali duplicati). */
 function cleanHandle(raw: string): string {
@@ -34,12 +37,7 @@ export async function recomputeChannelOutliers(channelId: number): Promise<void>
   let vids = await getWatchlistVideoViews(channelId, since);
   // canali con pochi post recenti: usa tutto lo storico come baseline
   if (vids.filter((v) => v.views > 0).length < 3) vids = await getWatchlistVideoViews(channelId);
-  // Instagram via business_discovery non espone le views dei reel: se il canale
-  // non ha views usabili, l'outlier si calcola sulla stessa metrica per tutti (i like)
-  const useLikes = vids.filter((v) => v.views > 0).length < 3 && vids.filter((v) => v.likes > 0).length >= 3;
-  const scores = computeOutlierScores(vids.map((v) => ({ id: v.id, views: useLikes ? v.likes : v.views })));
-  const entries: Array<[number, number]> = [];
-  scores.forEach((score, id) => entries.push([id, score]));
+  const entries = Array.from(outlierCanale(vids).entries());
   for (const [id, score] of entries) await setWatchlistVideoOutlier(id, score);
 }
 
@@ -51,6 +49,7 @@ export async function storeFetchedChannel(
   fetched: FetchedChannel
 ): Promise<{ videosStored: number }> {
   let stored = 0;
+  const inizio = new Date(Date.now() - 2_000); // la colonna ha i secondi, non i millesimi
   for (const v of fetched.videos) {
     if (!v.platformVideoId) continue;
     const engagement = computeEngagementRate(v);
@@ -68,6 +67,7 @@ export async function storeFetchedChannel(
       comments: v.comments ?? 0,
       shares: v.shares ?? 0,
       durationSec: v.durationSec ?? null,
+      mediaType: v.mediaType ?? tipoDaUrl(platform, v.url),
       engagementRate: engagement != null ? engagement.toFixed(4) : null,
     });
     stored++;
@@ -75,104 +75,93 @@ export async function storeFetchedChannel(
   await updateWatchlistChannel(channelId, {
     displayName: fetched.displayName ?? undefined,
     avatarUrl: fetched.avatarUrl ?? undefined,
-    followers: fetched.followers ?? undefined,
+    followers: fetched.followers || undefined, // uno 0 e' una lettura mancata, non sostituisce il dato buono
     platformChannelId: fetched.platformChannelId ?? undefined,
     status: "active",
     lastError: null,
     lastRefreshAt: new Date(),
   });
   await recomputeChannelOutliers(channelId);
+  await saveWatchlistDay(channelId, giornoDi(new Date()), fetched.followers, inizio);
   return { videosStored: stored };
 }
 
-/**
- * Fallback Instagram: Graph API business_discovery col token Meta già collegato
- * (funziona per account IG business/creator; niente views dei reel, ma follower,
- * like e commenti sì — l'outlier passa automaticamente sui like).
- */
-async function fetchInstagramViaMeta(userId: number, handle: string): Promise<FetchedChannel | null> {
-  const accounts = await getMetaAccountsByUserId(userId);
-  let lastError: unknown = null;
-  for (const acc of accounts) {
-    if (!acc.accessToken) continue;
-    try {
-      const igId = await getInstagramBusinessId(acc.accessToken);
-      if (!igId) continue;
-      const bd = await instagramBusinessDiscovery(acc.accessToken, igId, handle);
-      if (!bd) continue;
-      return {
-        handle,
-        displayName: bd.name || handle,
-        avatarUrl: bd.profile_picture_url,
-        followers: Number(bd.followers_count ?? 0),
-        platformChannelId: bd.id,
-        videos: (bd.media?.data ?? []).filter((m) => m.permalink).map((m) => ({
-          platformVideoId: String(m.id),
-          url: String(m.permalink),
-          thumbnailUrl: m.thumbnail_url ?? m.media_url,
-          title: m.caption?.slice(0, 500),
-          publishedAt: m.timestamp ? new Date(m.timestamp) : undefined,
-          views: 0, // business_discovery non espone le views: outlier sui like
-          likes: Number(m.like_count ?? 0),
-          comments: Number(m.comments_count ?? 0),
-        })),
-      };
-    } catch (err) {
-      lastError = err;
-    }
-  }
-  if (lastError) throw lastError;
-  return null;
+export type EsitoLettura =
+  | { tipo: "dati"; dati: FetchedChannel }
+  | { tipo: "aspetta" } // account a pagamento letto da poco: restano i dati che ci sono
+  | { tipo: "fermo"; perche: string }; // manca qualcosa che deve sistemare Andrea
+
+interface Lettori {
+  meta: (handle: string) => Promise<FetchedChannel>;
+  apify: ((handle: string) => Promise<FetchedChannel>) | null;
+  ultimaLettura: () => Promise<string | null>;
+  oggi: string;
 }
 
-/** Refresh completo di un canale: fetch piattaforma → upsert video → outlier. */
-export async function refreshWatchlistChannel(channelId: number): Promise<{ ok: boolean; videosStored: number; delegated?: boolean; error?: string }> {
+async function lettoDaPoco(l: Pick<Lettori, "ultimaLettura" | "oggi">): Promise<boolean> {
+  const ultima = await l.ultimaLettura();
+  return Boolean(ultima && ultima > spostaGiorno(l.oggi, -GIORNI_FRA_LETTURE_A_PAGAMENTO));
+}
+
+/**
+ * Instagram: prima Meta (gratis, account business e creator). Apify solo se
+ * l'account e' personale, oppure se lo chiede una persona con un clic.
+ * Se al token manca un permesso non si ripiega su Apify in automatico: con 22
+ * canali finirebbe il credito del mese in pochi giorni.
+ */
+export async function leggiInstagram(handle: string, manuale: boolean, l: Lettori): Promise<EsitoLettura> {
+  let err: ErroreInstagramMeta;
+  try {
+    return { tipo: "dati", dati: await l.meta(handle) };
+  } catch (e) {
+    err = traduciErroreMeta(e);
+  }
+  const personale = err.motivo === "non-visibile";
+  if (!l.apify || (!personale && !manuale)) return { tipo: "fermo", perche: err.message };
+  if (!manuale && (await lettoDaPoco(l))) return { tipo: "aspetta" };
+  try {
+    return { tipo: "dati", dati: await l.apify(handle) };
+  } catch (e) {
+    return { tipo: "fermo", perche: `${err.message} ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
+async function leggiTikTok(handle: string, manuale: boolean, l: Omit<Lettori, "meta">): Promise<EsitoLettura> {
+  const gratis = await fetchChannel("tiktok", handle).catch(() => null);
+  // La pagina pubblica spesso da' i follower ma non i video: senza video non serve.
+  if (gratis && gratis.videos.length > 0) return { tipo: "dati", dati: gratis };
+  if (!l.apify) return { tipo: "fermo", perche: "TikTok non si legge dal server e manca Apify." };
+  if (!manuale && (await lettoDaPoco(l))) return { tipo: "aspetta" };
+  return { tipo: "dati", dati: await l.apify(handle) };
+}
+
+/** Aggiorna un canale. `manuale` = lo ha chiesto una persona per questo canale. */
+export async function refreshWatchlistChannel(
+  channelId: number,
+  { manuale = false }: { manuale?: boolean } = {},
+): Promise<{ ok: boolean; videosStored: number; fermo?: string; error?: string }> {
   const channel = await getWatchlistChannelById(channelId);
   if (!channel) return { ok: false, videosStored: 0, error: "Canale non trovato" };
+  const platform = channel.platform as WatchPlatform;
+  const comuni = {
+    oggi: giornoDi(new Date()),
+    ultimaLettura: async () => {
+      const d = await lastWatchlistFetch(channelId);
+      return d && giornoDi(d);
+    },
+  };
   try {
-    let fetched: FetchedChannel;
-    try {
-      fetched = await fetchChannel(channel.platform as WatchPlatform, channel.handle);
-    } catch (err) {
-      // IG/TikTok bloccano il fetch web anonimo: catena di fallback.
-      // 1) Apify (se APIFY_TOKEN configurato) — proxy gestiti, dati completi
-      // 2) solo IG: Graph API business_discovery col token Meta collegato
-      const reasons: string[] = [err instanceof Error ? err.message : String(err)];
-      let recovered: FetchedChannel | null = null;
-      if (channel.platform !== "youtube" && hasApifyToken()) {
-        try {
-          recovered = channel.platform === "instagram"
-            ? await fetchInstagramViaApify(channel.handle)
-            : await fetchTikTokViaApify(channel.handle);
-        } catch (apifyErr) {
-          reasons.push(`Apify: ${apifyErr instanceof Error ? apifyErr.message : String(apifyErr)}`);
-        }
-      }
-      if (!recovered && channel.platform === "instagram") {
-        try {
-          recovered = await fetchInstagramViaMeta(channel.userId, channel.handle);
-        } catch (metaErr) {
-          reasons.push(`Graph API: ${metaErr instanceof Error ? metaErr.message : String(metaErr)}`);
-        }
-      }
-      if (!recovered) {
-        // IG/TikTok bloccano TUTTI gli IP server (Railway, VPS, Apify): l'unico IP
-        // che Instagram accetta è il browser residenziale dell'utente. Il refresh
-        // reale avviene dallo userscript su instagram.com. Qui segniamo solo il
-        // canale come "pending" → niente errore rosso, si popola dal browser.
-        if (channel.platform !== "youtube") {
-          await updateWatchlistChannel(channelId, {
-            status: "pending",
-            lastError: "In attesa di sync dal browser: apri instagram.com con lo script Watchlist Auto-Sync e il canale si popola in 1-2 minuti (gratis).",
-            lastRefreshAt: new Date(),
-          });
-          return { ok: true, videosStored: 0, delegated: true };
-        }
-        throw new Error(reasons.join(" — "));
-      }
-      fetched = recovered;
+    const esito: EsitoLettura =
+      platform === "youtube" ? { tipo: "dati", dati: await fetchChannel("youtube", channel.handle) }
+      : platform === "tiktok" ? await leggiTikTok(channel.handle, manuale, { ...comuni, apify: hasApifyToken() ? fetchTikTokViaApify : null })
+      : await leggiInstagram(channel.handle, manuale, { ...comuni, meta: leggiInstagramViaMeta, apify: hasApifyToken() ? fetchInstagramViaApify : null });
+
+    if (esito.tipo === "aspetta") return { ok: true, videosStored: 0 };
+    if (esito.tipo === "fermo") {
+      await updateWatchlistChannel(channelId, { status: "pending", lastError: esito.perche, lastRefreshAt: new Date() });
+      return { ok: true, videosStored: 0, fermo: esito.perche };
     }
-    const { videosStored } = await storeFetchedChannel(channel.userId, channel.id, channel.platform as WatchPlatform, fetched);
+    const { videosStored } = await storeFetchedChannel(channel.userId, channel.id, platform, esito.dati);
     return { ok: true, videosStored };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -186,36 +175,29 @@ export async function addWatchlistChannel(
   userId: number,
   rawInput: string,
   platformHint?: WatchPlatform
-): Promise<{ channelId: number; platform: WatchPlatform; handle: string; refresh: { ok: boolean; videosStored: number; error?: string } }> {
+): Promise<{ channelId: number; platform: WatchPlatform; handle: string; refresh: { ok: boolean; videosStored: number; fermo?: string; error?: string } }> {
   const { platform, handle } = parseChannelInput(rawInput, platformHint);
   const channelId = await getOrCreateChannel(userId, platform, handle);
-  const refresh = await refreshWatchlistChannel(channelId);
+  const refresh = await refreshWatchlistChannel(channelId, { manuale: true });
   return { channelId, platform, handle, refresh };
 }
 
-/** Refresh di tutti i canali dell'utente, a piccoli lotti concorrenti (rate limit ok). */
-export async function refreshAllWatchlistChannels(userId: number): Promise<{ refreshed: number; errors: { handle: string; error: string }[]; skipped?: number }> {
-  const all = await getWatchlistChannels(userId);
-  // I canali IG/TikTok costano Apify: nel refresh massivo (bottone/scheduler)
-  // salta quelli aggiornati nelle ultime 20h. YouTube è gratis → sempre.
-  const COOLDOWN_MS = 20 * 3_600_000;
-  const channels = all.filter((ch) => {
-    if (ch.platform === "youtube") return true;
-    const last = ch.lastRefreshAt ? new Date(ch.lastRefreshAt).getTime() : 0;
-    return Date.now() - last > COOLDOWN_MS;
-  });
-  const skipped = all.length - channels.length;
+/** Aggiorna tutti i canali, a piccoli gruppi. Non spende: Apify parte solo per gli account personali, una volta a settimana. */
+export async function refreshAllWatchlistChannels(userId: number): Promise<{ refreshed: number; fermi: number; errors: { handle: string; error: string }[] }> {
+  const channels = await getWatchlistChannels(userId);
   let refreshed = 0;
+  let fermi = 0;
   const errors: { handle: string; error: string }[] = [];
   for (let i = 0; i < channels.length; i += REFRESH_CONCURRENCY) {
     const batch = channels.slice(i, i + REFRESH_CONCURRENCY);
     const results = await Promise.all(batch.map((ch) => refreshWatchlistChannel(ch.id)));
     results.forEach((r, j) => {
-      if (r.ok) refreshed++;
+      if (r.fermo) fermi++;
+      else if (r.ok) refreshed++;
       else errors.push({ handle: `${batch[j].platform}/@${batch[j].handle}`, error: r.error ?? "sconosciuto" });
     });
   }
-  return { refreshed, errors, skipped };
+  return { refreshed, fermi, errors };
 }
 
 /** Ingest dall'agente VPS: upsert canale per handle + video già scrapeati. */

@@ -1,6 +1,6 @@
-import { useMemo, useState, type ElementType } from "react";
+import { useMemo, useState } from "react";
 import {
-  Radar, Youtube, Instagram, Music2, RefreshCw, Trash2, Plus, ExternalLink,
+  Radar, RefreshCw, Search, Trash2, Plus, ExternalLink,
   Download, Bot, Eye, Heart, MessageCircle, Zap, AlertTriangle, CheckCircle2,
   LayoutGrid, Sparkles, Loader2,
 } from "lucide-react";
@@ -10,25 +10,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
-
-const PLATFORMS: Record<string, { label: string; icon: ElementType; color: string }> = {
-  youtube: { label: "YouTube", icon: Youtube, color: "oklch(0.6 0.22 25)" },
-  instagram: { label: "Instagram", icon: Instagram, color: "oklch(0.65 0.2 340)" },
-  tiktok: { label: "TikTok", icon: Music2, color: "oklch(0.75 0.15 195)" },
-};
-
-// Strategia immagini: gli URL fbcdn/cdninstagram/tiktokcdn passano dal proxy
-// /api/img (Railway serve le immagini CDN — verificato). YouTube/data-URI diretti.
-// (Le thumbnail IG sono URL fbcdn risolti dal VPS: il proxy Railway le serve.)
-function proxied(url: string | null | undefined): string | undefined {
-  if (!url) return undefined;
-  if (url.startsWith("data:")) return url;
-  if (/(^|\.)ytimg\.com|googleusercontent\.com|ggpht\.com/.test(url)) return url;
-  if (/cdninstagram\.com|fbcdn\.net|tiktokcdn|ttwstatic\.com/.test(url)) {
-    return `/api/img?url=${encodeURIComponent(url)}`;
-  }
-  return url;
-}
+import { AvvisoInstagram, immagine, PIATTAFORME } from "@/components/social/comuni";
+import { CercaCreator } from "@/components/social/CercaCreator";
 
 const nf = new Intl.NumberFormat("it-IT", { notation: "compact", maximumFractionDigits: 1 });
 const fmtNum = (n: number | null | undefined) => (n != null && n > 0 ? nf.format(n) : "—");
@@ -47,7 +30,7 @@ export default function SocialWatchlist() {
   const channels = trpc.watchlist.list.useQuery(undefined, { refetchInterval: 30000 });
   const apifyBudget = trpc.watchlist.apifyBudget.useQuery(undefined, { refetchInterval: 60000 });
 
-  const [tab, setTab] = useState<"feed" | "templates">("feed");
+  const [tab, setTab] = useState<"feed" | "templates" | "cerca">("feed");
   const [filterChannel, setFilterChannel] = useState<string>("all");
   const [filterPlatform, setFilterPlatform] = useState<string>("all");
   const [lookback, setLookback] = useState<string>("30");
@@ -95,7 +78,8 @@ export default function SocialWatchlist() {
     onSuccess: (r) => {
       invalidate();
       setNewInput("");
-      if (r.refresh.ok) toast.success(`@${r.handle} aggiunto — ${r.refresh.videosStored} video importati`);
+      if (r.refresh.fermo) toast.warning(`@${r.handle} aggiunto. ${r.refresh.fermo}`);
+      else if (r.refresh.ok) toast.success(`@${r.handle} aggiunto — ${r.refresh.videosStored} video importati`);
       else toast.warning(`@${r.handle} aggiunto, ma il primo fetch è fallito: ${r.refresh.error}`);
     },
     onError: (e) => toast.error(e.message),
@@ -107,9 +91,9 @@ export default function SocialWatchlist() {
       invalidate();
       if ("refreshed" in r) {
         const errs = r.errors.length ? ` — errori: ${r.errors.map((e) => e.handle).join(", ")}` : "";
-        toast.success(`${r.refreshed} canali aggiornati${errs}`);
-      } else if (r.ok && "delegated" in r && r.delegated) {
-        toast.info("📲 Apri instagram.com in un'altra scheda: lo script Watchlist Auto-Sync popola questo canale in automatico entro 1-2 minuti (gratis, dal tuo browser)", { duration: 12000 });
+        toast.success(`${r.refreshed} canali aggiornati${r.fermi ? `, ${r.fermi} fermi` : ""}${errs}`);
+      } else if (r.fermo) {
+        toast.warning(r.fermo);
       } else if (r.ok) toast.success(`Canale aggiornato — ${r.videosStored} video`);
       else toast.error(`Refresh fallito: ${r.error}`);
     },
@@ -152,23 +136,24 @@ export default function SocialWatchlist() {
     URL.revokeObjectURL(a.href);
   };
 
+  const seguiti = useMemo(() => new Set(list.map((c) => `${c.platform}/${c.handle.toLowerCase()}`)), [list]);
   const totalViews30d = useMemo(() => list.reduce((s, c) => s + (c.views30d ?? 0), 0), [list]);
 
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="rounded-2xl p-6 flex items-center gap-4" style={{ background: "oklch(0.14 0.015 260)", border: "1px solid oklch(0.2 0.015 260)" }}>
+      <div className="rounded-2xl p-6 flex flex-wrap items-center gap-4" style={{ background: "oklch(0.14 0.015 260)", border: "1px solid oklch(0.2 0.015 260)" }}>
         <div className="w-12 h-12 rounded-2xl flex items-center justify-center" style={{ background: "var(--gradient-primary)" }}>
           <Radar className="w-6 h-6 text-white" />
         </div>
         <div>
           <h1 className="text-xl font-bold">Watchlist</h1>
-          <p className="text-sm text-muted-foreground">Monitora canali competitor su YouTube, Instagram e TikTok — outlier score, feed e analisi AI. Gratis, senza Sandcastles.</p>
+          <p className="text-sm text-muted-foreground">I canali che segui e i loro post più forti.</p>
         </div>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="sm:ml-auto flex flex-wrap items-center gap-2 whitespace-nowrap">
           {apifyBudget.data && (
             <div className="flex items-center gap-1.5 text-xs px-3 py-2 rounded-xl"
-              title={`Apify (piano free $5/mese): stima $${apifyBudget.data.spentUsd} / $${apifyBudget.data.capUsd}. Al limite, IG/TikTok/Pinterest si mettono in pausa fino al mese nuovo.`}
+              title={`Credito gratuito Apify: usati $${apifyBudget.data.spentUsd} su $${apifyBudget.data.capUsd}. Serve per TikTok, per gli account personali e per cercare per argomento.`}
               style={{
                 background: apifyBudget.data.blocked ? "oklch(0.6 0.2 30 / 0.15)" : "oklch(0.6 0.15 150 / 0.12)",
                 border: `1px solid ${apifyBudget.data.blocked ? "oklch(0.6 0.2 30 / 0.4)" : "oklch(0.6 0.15 150 / 0.3)"}`,
@@ -183,22 +168,28 @@ export default function SocialWatchlist() {
         </div>
       </div>
 
+      <AvvisoInstagram />
+
       {/* Tab pills: Feed (tutti i contenuti) / Templates (i salvati col 🩷) */}
       <div className="inline-flex items-center gap-1 rounded-xl p-1" style={{ background: "oklch(0.14 0.015 260)", border: "1px solid oklch(0.22 0.02 260)" }}>
         {([
           { id: "feed" as const, label: "Feed", icon: Radar },
           { id: "templates" as const, label: "Templates", icon: LayoutGrid },
+          { id: "cerca" as const, label: "Cerca", icon: Search },
         ]).map((t) => (
           <button key={t.id} onClick={() => setTab(t.id)}
-            className="flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors"
+            className="flex items-center gap-2 rounded-lg px-3 sm:px-4 min-h-10 text-sm font-medium whitespace-nowrap transition-colors"
             style={tab === t.id ? { background: "oklch(0.22 0.02 260)", color: "white" } : { color: "oklch(0.65 0.02 260)" }}>
             <t.icon className="h-4 w-4" /> {t.label}
           </button>
         ))}
       </div>
 
-      <div className="grid lg:grid-cols-[1fr_320px] gap-4 items-start">
-        {/* ── Feed video ── */}
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px] gap-4 items-start">
+        {/* ── Ricerca, oppure feed video ── */}
+        {tab === "cerca" ? (
+          <CercaCreator seguiti={seguiti} onAggiunto={invalidate} />
+        ) : (
         <div className="space-y-4">
           {/* Filtri */}
           <div className="rounded-2xl p-3 flex flex-wrap items-center gap-2" style={{ background: "oklch(0.14 0.015 260)", border: "1px solid oklch(0.2 0.015 260)" }}>
@@ -263,14 +254,14 @@ export default function SocialWatchlist() {
           {/* Cards video */}
           <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-4">
             {feed.map((v) => {
-              const p = PLATFORMS[v.platform] ?? PLATFORMS.youtube;
+              const p = PIATTAFORME[v.platform] ?? PIATTAFORME.youtube;
               const Icon = p.icon;
               const score = v.outlierScore != null ? parseFloat(String(v.outlierScore)) : null;
               const os = outlierStyle(score);
               const eng = v.engagementRate != null ? `${(parseFloat(String(v.engagementRate)) * 100).toFixed(1)}%` : null;
               // fallback: la thumbnail canonica YouTube esiste sempre, anche se il fetch non l'ha trovata
               const rawThumb = v.thumbnailUrl ?? (v.platform === "youtube" ? `https://i.ytimg.com/vi/${v.platformVideoId}/hqdefault.jpg` : null);
-              const thumbSrc = proxied(rawThumb);
+              const thumbSrc = immagine(rawThumb);
               return (
                 <div key={v.id} className="group rounded-2xl overflow-hidden flex flex-col" style={{ background: "oklch(0.14 0.015 260)", border: "1px solid oklch(0.2 0.015 260)" }}>
                   <div className="relative block aspect-video" style={{ background: "oklch(0.1 0.01 260)" }}>
@@ -346,6 +337,8 @@ export default function SocialWatchlist() {
           </div>
         </div>
 
+        )}
+
         {/* ── Sidebar: La tua Watchlist ── */}
         <div className="rounded-2xl p-4 space-y-3 lg:sticky lg:top-4" style={{ background: "oklch(0.14 0.015 260)", border: "1px solid oklch(0.2 0.015 260)" }}>
           <h2 className="text-sm font-semibold">La tua Watchlist</h2>
@@ -380,13 +373,13 @@ export default function SocialWatchlist() {
           <div className="space-y-1.5">
             {list.length === 0 && <p className="text-xs text-muted-foreground py-4 text-center">Nessun canale ancora.</p>}
             {list.map((c) => {
-              const p = PLATFORMS[c.platform] ?? PLATFORMS.youtube;
+              const p = PIATTAFORME[c.platform] ?? PIATTAFORME.youtube;
               const Icon = p.icon;
               return (
                 <div key={c.id} className="flex items-center gap-2.5 rounded-xl px-2 py-2 group" style={{ background: "oklch(0.16 0.015 260)" }}>
                   <div className="relative shrink-0">
                     {c.avatarUrl ? (
-                      <img src={proxied(c.avatarUrl)} alt={c.handle} referrerPolicy="no-referrer" className="w-9 h-9 rounded-full object-cover"
+                      <img src={immagine(c.avatarUrl)} alt={c.handle} referrerPolicy="no-referrer" className="w-9 h-9 rounded-full object-cover"
                         onError={(e) => { (e.target as HTMLImageElement).style.display = "none"; }} />
                     ) : (
                       <div className="w-9 h-9 rounded-full flex items-center justify-center text-xs font-bold" style={{ background: `${p.color}22`, color: p.color }}>
@@ -404,7 +397,7 @@ export default function SocialWatchlist() {
                         <span title={c.lastError ?? "Errore refresh"}><AlertTriangle className="w-3 h-3 shrink-0" style={{ color: "oklch(0.7 0.15 60)" }} /></span>
                       )}
                       {c.status === "pending" && (
-                        <span title={c.lastError ?? "In coda all'agente VPS"}><Bot className="w-3 h-3 shrink-0" style={{ color: "oklch(0.7 0.15 265)" }} /></span>
+                        <span title={c.lastError ?? "Non ancora aggiornato"}><AlertTriangle className="w-3 h-3 shrink-0" style={{ color: "oklch(0.7 0.15 265)" }} /></span>
                       )}
                     </div>
                     <p className="text-[11px] text-muted-foreground truncate">

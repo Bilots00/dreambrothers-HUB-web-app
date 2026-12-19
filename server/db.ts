@@ -1,6 +1,6 @@
 import { eq, desc, asc, and, or, isNull, gte, lt, lte, sql, notInArray, inArray, like } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
-import { InsertUser, users, metaAccounts, campaigns, adSets, ads, kpiSnapshots, goals, agentLogs, abTests, alerts, copyGenerations, trackingConfigs, userSettings, csConversations, csMessages, socialDrafts, socialChatMessages, videoDrafts, watchlistChannels, watchlistVideos, researchItems, marketStores, marketProducts, marketSnapshots, marketChanges, etsyShops, etsyShopSnapshots, etsyListings, adFinds, dailyPicks, mcAgents, mcActivity, mcCampaignState, metaChatMessages, adBrands, adInspirations, claudeSessions, claudeSessionMessages, claudeAttachments, InsertClaudeSession, dreamTeamAgents, dreamTeamMessages, InsertDreamTeamAgent, InsertDreamTeamMessage, shopifyChargebacks, InsertShopifyChargeback } from "../drizzle/schema";
+import { InsertUser, users, metaAccounts, campaigns, adSets, ads, kpiSnapshots, goals, agentLogs, abTests, alerts, copyGenerations, trackingConfigs, userSettings, csConversations, csMessages, socialDrafts, socialChatMessages, videoDrafts, watchlistChannels, watchlistVideos, watchlistChannelDays, watchlistVideoDays, watchlistReports, researchItems, marketStores, marketProducts, marketSnapshots, marketChanges, etsyShops, etsyShopSnapshots, etsyListings, adFinds, dailyPicks, mcAgents, mcActivity, mcCampaignState, metaChatMessages, adBrands, adInspirations, claudeSessions, claudeSessionMessages, claudeAttachments, InsertClaudeSession, dreamTeamAgents, dreamTeamMessages, InsertDreamTeamAgent, InsertDreamTeamMessage, shopifyChargebacks, InsertShopifyChargeback } from "../drizzle/schema";
 import { ENV } from "./_core/env";
 
 let _db: ReturnType<typeof drizzle> | null = null;
@@ -717,6 +717,9 @@ export async function updateWatchlistChannel(id: number, patch: Partial<typeof w
 export async function deleteWatchlistChannel(id: number): Promise<void> {
   const db = await getDb();
   if (!db) return;
+  await db.delete(watchlistVideoDays).where(eq(watchlistVideoDays.channelId, id));
+  await db.delete(watchlistChannelDays).where(eq(watchlistChannelDays.channelId, id));
+  await db.delete(watchlistReports).where(eq(watchlistReports.channelId, id));
   await db.delete(watchlistVideos).where(eq(watchlistVideos.channelId, id));
   await db.delete(watchlistChannels).where(eq(watchlistChannels.id, id));
 }
@@ -726,7 +729,7 @@ export async function upsertWatchlistVideo(data: typeof watchlistVideos.$inferIn
   if (!db) throw new Error("DB not available");
   // Non degradare mai dati buoni: un fetch parziale (scrape fallito a metà, ingest
   // minimale dell'agente) aggiorna solo i campi che conosce davvero.
-  await db.insert(watchlistVideos).values(data).onDuplicateKeyUpdate({
+  await db.insert(watchlistVideos).values({ fetchedAt: new Date(), ...data }).onDuplicateKeyUpdate({
     set: {
       ...(data.views != null && data.views > 0 ? { views: data.views } : {}),
       ...(data.likes != null && data.likes > 0 ? { likes: data.likes } : {}),
@@ -736,7 +739,10 @@ export async function upsertWatchlistVideo(data: typeof watchlistVideos.$inferIn
       ...(data.thumbnailUrl ? { thumbnailUrl: data.thumbnailUrl } : {}),
       ...(data.engagementRate ? { engagementRate: data.engagementRate } : {}),
       ...(data.durationSec != null ? { durationSec: data.durationSec } : {}),
-      ...(data.publishedAt ? { publishedAt: data.publishedAt } : {}),
+      ...(data.mediaType ? { mediaType: data.mediaType } : {}),
+      // La data d'uscita non cambia. Da YouTube arriva arrotondata ("2 weeks ago") e
+      // si sposterebbe a ogni lettura: vince la prima, presa quando il video era nuovo.
+      ...(data.publishedAt ? { publishedAt: sql`COALESCE(${watchlistVideos.publishedAt}, VALUES(${sql.identifier("publishedAt")}))` } : {}),
       fetchedAt: new Date(),
     },
   });
@@ -809,6 +815,8 @@ export async function getWatchlistVideos(userId: number, f: WatchlistVideoFilter
     durationSec: watchlistVideos.durationSec,
     engagementRate: watchlistVideos.engagementRate,
     outlierScore: watchlistVideos.outlierScore,
+    mediaType: watchlistVideos.mediaType,
+    analysis: watchlistVideos.analysisJson,
     analyzedAt: watchlistVideos.analyzedAt,
     liked: watchlistVideos.liked,
     channelHandle: watchlistChannels.handle,
@@ -819,6 +827,70 @@ export async function getWatchlistVideos(userId: number, f: WatchlistVideoFilter
     .where(and(...conds))
     .orderBy(orderBy)
     .limit(Math.min(f.limit ?? 60, 200));
+}
+
+// ── Letture giornaliere e dashboard ──
+
+/** Salva i numeri di oggi del canale e dei video appena letti. Piu' letture nello stesso giorno: resta l'ultima. */
+export async function saveWatchlistDay(channelId: number, day: string, followers: number | undefined, dal: Date): Promise<void> {
+  const db = await getDb();
+  if (!db) return;
+  if (followers) {
+    await db.insert(watchlistChannelDays).values({ channelId, day, followers }).onDuplicateKeyUpdate({ set: { followers } });
+  }
+  // Date in UTC come le scrive drizzle: mysql2 da solo userebbe il fuso del server.
+  const utc = (d: Date) => d.toISOString().slice(0, 19).replace("T", " ");
+  await db.execute(sql`INSERT INTO watchlist_video_days (videoId, day, channelId, views, capturedAt)
+    SELECT id, ${day}, channelId, views, fetchedAt FROM watchlist_videos
+    WHERE channelId = ${channelId} AND views > 0 AND fetchedAt >= ${utc(dal)}
+      AND publishedAt >= ${utc(new Date(Date.now() - 90 * 86_400_000))}
+    ON DUPLICATE KEY UPDATE views = VALUES(views), capturedAt = VALUES(capturedAt)`);
+}
+
+/** Quando e' stato letto l'ultimo post del canale, per leggere di rado gli account che costano. */
+export async function lastWatchlistFetch(channelId: number): Promise<Date | null> {
+  const db = await getDb();
+  if (!db) return null;
+  const r = await db.select({ fetchedAt: watchlistVideos.fetchedAt }).from(watchlistVideos)
+    .where(eq(watchlistVideos.channelId, channelId)).orderBy(desc(watchlistVideos.fetchedAt)).limit(1);
+  return r[0]?.fetchedAt ?? null;
+}
+
+/** Tutto quello che serve alla dashboard. `dal` null = senza limite. */
+export async function getWatchlistDashboardData(userId: number, channelId: number | undefined, dal: Date | null) {
+  const db = await getDb();
+  const canali = (await getWatchlistChannels(userId)).filter((c) => !channelId || c.id === channelId);
+  if (!db || canali.length === 0) return { canali, video: [], giorniCanale: [], giorniVideo: [] };
+  const ids = canali.map((c) => c.id);
+  const giornoDal = dal ? dal.toISOString().slice(0, 10) : null;
+  const [video, giorniCanale, giorniVideo] = await Promise.all([
+    db.select({
+      id: watchlistVideos.id, channelId: watchlistVideos.channelId, platform: watchlistVideos.platform, url: watchlistVideos.url,
+      title: watchlistVideos.title, thumbnailUrl: watchlistVideos.thumbnailUrl, publishedAt: watchlistVideos.publishedAt,
+      views: watchlistVideos.views, likes: watchlistVideos.likes, comments: watchlistVideos.comments,
+      outlierScore: watchlistVideos.outlierScore, mediaType: watchlistVideos.mediaType, analysis: watchlistVideos.analysisJson,
+    }).from(watchlistVideos).where(and(inArray(watchlistVideos.channelId, ids), dal ? gte(watchlistVideos.publishedAt, dal) : undefined)),
+    db.select().from(watchlistChannelDays)
+      .where(and(inArray(watchlistChannelDays.channelId, ids), giornoDal ? gte(watchlistChannelDays.day, giornoDal) : undefined)),
+    db.select().from(watchlistVideoDays)
+      .where(and(inArray(watchlistVideoDays.channelId, ids), giornoDal ? gte(watchlistVideoDays.day, giornoDal) : undefined)),
+  ]);
+  return { canali, video, giorniCanale, giorniVideo };
+}
+
+export async function getWatchlistReport(userId: number, channelId: number | null) {
+  const db = await getDb();
+  if (!db) return null;
+  const r = await db.select().from(watchlistReports)
+    .where(and(eq(watchlistReports.userId, userId), channelId ? eq(watchlistReports.channelId, channelId) : isNull(watchlistReports.channelId)))
+    .orderBy(desc(watchlistReports.createdAt)).limit(1);
+  return r[0] ?? null;
+}
+
+export async function insertWatchlistReport(userId: number, channelId: number | null, contentJson: unknown): Promise<void> {
+  const db = await getDb();
+  if (!db) throw new Error("DB not available");
+  await db.insert(watchlistReports).values({ userId, channelId, contentJson });
 }
 
 /** Statistiche aggregate per canale: n. video e somma views negli ultimi 30 giorni. */
