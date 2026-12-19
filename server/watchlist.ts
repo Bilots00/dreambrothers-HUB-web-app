@@ -269,6 +269,27 @@ async function fetchYouTubeViaApi(handle: string, maxVideos: number): Promise<Fe
 }
 
 /** Fallback senza API key: ytInitialData dalla pagina /videos (+ /shorts). Date approssimate. */
+/**
+ * Views e data di una scheda video. Da fine settembre 2026 il testo a schermo e'
+ * solo "59" e "8d ago": il senso ("59 views", "8 days ago") sta nell'etichetta
+ * per i lettori di schermo. Si guarda prima quella, poi il testo di una volta.
+ */
+export function leggiRigheYouTube(parti: { text?: { content?: string }; accessibilityLabel?: string }[]): { views: number; publishedAt?: Date } {
+  const testi = parti.flatMap((p) => [p.accessibilityLabel, p.text?.content]).filter((t): t is string => Boolean(t));
+  return {
+    views: parseAbbreviatedCount(testi.find((t) => /view|visualizzazioni/i.test(t))),
+    publishedAt: parseRelativeDate(testi.find((t) => /\d+\s*(second|minute|hour|day|week|month|year)s?\s+ago/i.test(t))),
+  };
+}
+
+/** "3.77K subscribers" oppure "3.77 thousand subscribers". */
+export function leggiIscritti(testo: string): number | undefined {
+  const m = testo.match(/([\d.,]+)\s*(K|M|B|thousand|million|billion)?\s+subscribers?/i);
+  if (!m) return undefined;
+  const sigla = ({ thousand: "K", million: "M", billion: "B" } as Record<string, string>)[(m[2] ?? "").toLowerCase()] ?? m[2] ?? "";
+  return parseAbbreviatedCount(m[1] + sigla) || undefined;
+}
+
 async function fetchYouTubeViaScrape(handle: string): Promise<FetchedChannel> {
   const base = handle.startsWith("UC") && handle.length > 20
     ? `https://www.youtube.com/channel/${handle}`
@@ -287,8 +308,7 @@ async function fetchYouTubeViaScrape(handle: string): Promise<FetchedChannel> {
     if (metadata?.title) meta.displayName = metadata.title;
     meta.avatarUrl = metadata?.avatar?.thumbnails?.[0]?.url;
     meta.platformChannelId = metadata?.externalId;
-    const subsText = JSON.stringify(header ?? {}).match(/"([\d.,]+[KMB]?)\s+subscribers"/i)?.[1];
-    if (subsText) meta.followers = parseAbbreviatedCount(subsText);
+    meta.followers = leggiIscritti(JSON.stringify(header ?? {}));
 
     const videos: FetchedVideo[] = [];
     const walk = (node: unknown) => {
@@ -315,19 +335,17 @@ async function fetchYouTubeViaScrape(handle: string): Promise<FetchedChannel> {
           title: short.overlayMetadata?.primaryText?.content,
           // gli Shorts spesso non espongono la thumbnail nel JSON: la URL canonica esiste sempre
           thumbnailUrl: short.thumbnail?.sources?.[0]?.url ?? `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
-          views: parseAbbreviatedCount(short.overlayMetadata?.secondaryText?.content),
+          views: leggiRigheYouTube([...(short.overlayMetadata?.secondRow?.metadataParts ?? []), { text: short.overlayMetadata?.secondaryText }]).views,
         });
       }
       // Formato 2024+: lockupViewModel (ha sostituito videoRenderer nei tab canale)
       const lockup = obj.lockupViewModel;
       if (lockup?.contentId && /VIDEO|SHORT/.test(String(lockup.contentType ?? ""))) {
         const meta = lockup.metadata?.lockupMetadataViewModel;
-        const parts: { text?: { content?: string } }[] =
+        const parts: Parameters<typeof leggiRigheYouTube>[0] =
           meta?.metadata?.contentMetadataViewModel?.metadataRows?.flatMap(
             (r: { metadataParts?: unknown[] }) => r.metadataParts ?? []
           ) ?? [];
-        const viewsText = parts.map((p) => p.text?.content ?? "").find((t) => /view|visualizzazioni/i.test(t));
-        const dateText = parts.map((p) => p.text?.content ?? "").find((t) => /ago|fa\b/i.test(t));
         const overlays: any[] = lockup.contentImage?.thumbnailViewModel?.overlays ?? [];
         const badgeText = overlays
           .flatMap((o) => o?.thumbnailBottomOverlayViewModel?.badges ?? [])
@@ -343,14 +361,17 @@ async function fetchYouTubeViaScrape(handle: string): Promise<FetchedChannel> {
           thumbnailUrl:
             lockup.contentImage?.thumbnailViewModel?.image?.sources?.at(-1)?.url ??
             `https://i.ytimg.com/vi/${lockup.contentId}/hqdefault.jpg`,
-          views: parseAbbreviatedCount(viewsText),
-          publishedAt: parseRelativeDate(dateText),
+          ...leggiRigheYouTube(parts),
           durationSec: parseClockDuration(badgeText),
         });
       }
       Object.values(obj).forEach(walk);
     };
     walk(data);
+    // Tanti video e nessuna visualizzazione: la pagina e' cambiata di nuovo. Meglio un errore che salvare zeri.
+    if (videos.length >= 5 && videos.every((v) => v.views === 0)) {
+      throw new Error("YouTube ha cambiato la pagina: le visualizzazioni non si leggono più.");
+    }
     return { videos, meta };
   };
 
@@ -364,8 +385,9 @@ async function fetchYouTubeViaScrape(handle: string): Promise<FetchedChannel> {
   if (shortsHtml) {
     try {
       shortsVideos = parseTab(shortsHtml).videos;
-    } catch {
-      // parsing shorts fallito: non è un errore bloccante
+    } catch (err) {
+      // Non blocca i video lunghi, ma nei log si deve vedere.
+      console.warn(`[watchlist] Shorts di @${handle} non letti:`, err instanceof Error ? err.message : err);
     }
   }
 

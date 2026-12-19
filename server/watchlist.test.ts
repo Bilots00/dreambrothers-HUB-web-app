@@ -1,8 +1,29 @@
 import { describe, expect, it } from "vitest";
 import {
   parseChannelInput, median, computeOutlierScores, computeEngagementRate,
-  parseAbbreviatedCount, parseIsoDuration, parseRelativeDate, parseClockDuration,
+  parseAbbreviatedCount, parseIsoDuration, parseRelativeDate, parseClockDuration, leggiRigheYouTube, leggiIscritti,
 } from "./watchlist";
+
+describe("pagina YouTube di fine 2026", () => {
+  it("legge views e data dall'etichetta, perche' a schermo c'e' solo il numero", () => {
+    const r = leggiRigheYouTube([
+      { text: { content: "59" }, accessibilityLabel: "59 views" },
+      { text: { content: "8d ago" }, accessibilityLabel: "8 days ago" },
+    ]);
+    expect(r.views).toBe(59);
+    expect(Math.round((Date.now() - (r.publishedAt as Date).getTime()) / 86_400_000)).toBe(8);
+  });
+  it("legge ancora il formato di prima, e gli Shorts", () => {
+    expect(leggiRigheYouTube([{ text: { content: "1.2K views" } }, { text: { content: "2 weeks ago" } }])).toMatchObject({ views: 1200, publishedAt: expect.any(Date) });
+    expect(leggiRigheYouTube([{ text: { content: "23K views" } }, { text: undefined }])).toEqual({ views: 23000, publishedAt: undefined });
+  });
+  it("legge gli iscritti scritti in lettere e in sigla", () => {
+    expect(leggiIscritti('"3.77 thousand subscribers, 398 videos"')).toBe(3770);
+    expect(leggiIscritti('"512M subscribers"')).toBe(512_000_000);
+    expect(leggiIscritti('"1.18 million subscribers"')).toBe(1_180_000);
+    expect(leggiIscritti("niente")).toBeUndefined();
+  });
+});
 
 describe("parseChannelInput", () => {
   it("riconosce gli URL YouTube nei vari formati", () => {
