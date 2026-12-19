@@ -99,7 +99,9 @@ function Risultato({ c, seguito, onAggiunto }: { c: CreatorTrovato; seguito: boo
 
       {a && (
         <div className="mt-5">
-          <p className="text-sm"><b className="text-base">{numero(a.tipiche)}</b> {a.metrica} a post · {a.postMese} post in 30 giorni</p>
+          {a.migliori.length > 0
+            ? <p className="text-sm"><b className="text-base">{numero(a.tipiche)}</b> {a.metrica} a post · {a.postMese} post in 30 giorni</p>
+            : <p className="text-sm text-muted-foreground">Non ci sono post da leggere.</p>}
           <ul className="mt-4 space-y-3.5">
             {a.migliori.map((m) => (
               <li key={m.url} className="flex gap-3 text-sm">
