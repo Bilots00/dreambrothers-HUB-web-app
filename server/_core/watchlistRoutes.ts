@@ -6,6 +6,8 @@ import {
   addWatchlistChannel, refreshWatchlistChannel, refreshAllWatchlistChannels, ingestWatchlistData,
 } from "../watchlistService";
 import type { WatchPlatform } from "../watchlist";
+import { cercaCreator, anteprimaCreator } from "../creatorSearch";
+import { dashboardSocial, salvaRapporto, ultimoRapporto } from "../socialDashboardService";
 
 // Watchlist endpoints per l'agente VPS / n8n — replica dei tool MCP di Sandcastles:
 //   GET  /api/social/watchlist/channels  ≈ lista watchlist
@@ -13,8 +15,11 @@ import type { WatchPlatform } from "../watchlist";
 //        min_outlier_score, min_views, platform, sort)
 //   POST /api/social/watchlist/channels  ≈ add_channels_to_watchlist
 //   POST /api/social/watchlist/refresh   → refresh 1 canale o tutti (per cron/agente)
-//   POST /api/social/watchlist/ingest    → l'agente spinge dati scrapeati (IG/TikTok
-//        quando bloccano gli IP datacenter di Railway)
+//   POST /api/social/watchlist/ingest    → dati raccolti altrove, per i canali che non si leggono da qui
+//   GET  /api/social/watchlist/search    ≈ channels-search (q, platform)
+//   GET  /api/social/watchlist/preview   → numeri di un creator prima di seguirlo
+//   GET  /api/social/watchlist/dashboard ≈ analytics (giorni, channel_id)
+//   GET|POST /api/social/watchlist/report ≈ Content Strategy Audit
 //   POST /api/social/watchlist/analysis  ≈ analyze_video (l'agente salva il payload)
 // Stessa auth delle altre route social: header x-care-secret = CARE_WEBHOOK_SECRET.
 const OWNER_USER_ID = 1;
@@ -97,8 +102,10 @@ export function registerWatchlistRoutes(app: Express) {
           share_count: v.shares,
           engagement_rate: v.engagementRate != null ? parseFloat(String(v.engagementRate)) : null,
           outlier_score: v.outlierScore != null ? parseFloat(String(v.outlierScore)) : null,
+          media_type: v.mediaType,
           published_at: v.publishedAt,
           analyzed: v.analyzedAt != null,
+          ...(q.include_analysis === "1" ? { analysis: v.analysis } : {}),
           channel: { handle: v.channelHandle, name: v.channelName, platform: v.platform },
         })),
       });
@@ -135,7 +142,7 @@ export function registerWatchlistRoutes(app: Express) {
     try {
       const { channelId } = req.body ?? {};
       if (channelId) {
-        const r = await refreshWatchlistChannel(Number(channelId));
+        const r = await refreshWatchlistChannel(Number(channelId), { manuale: true });
         res.json({ success: r.ok, ...r });
       } else {
         const r = await refreshAllWatchlistChannels(OWNER_USER_ID);
@@ -147,7 +154,59 @@ export function registerWatchlistRoutes(app: Express) {
     }
   });
 
-  // Ingest dati scrapeati dall'agente VPS (IG/TikTok quando il server è bloccato)
+  const piattaforma = (v: unknown): WatchPlatform | null =>
+    VALID_PLATFORMS.includes(String(v) as WatchPlatform) ? (String(v) as WatchPlatform) : null;
+  const idCanale = (v: unknown): number | null => (v != null && v !== "" && Number.isInteger(Number(v)) ? Number(v) : null);
+  const errore = (res: Response, dove: string, err: unknown) => {
+    console.warn(`[watchlist/${dove}] error:`, err);
+    res.status(400).json({ error: err instanceof Error ? err.message : `${dove} failed` });
+  };
+
+  app.get("/api/social/watchlist/search", async (req: Request, res: Response) => {
+    if (!checkSecret(req, res)) return;
+    const platform = piattaforma(req.query.platform ?? "instagram");
+    const testo = String(req.query.q ?? "").trim().slice(0, 80);
+    if (!platform || testo.length < 2) { res.status(400).json({ error: "q (almeno 2 lettere) e platform=youtube|instagram|tiktok" }); return; }
+    try {
+      res.json({ success: true, ...(await cercaCreator(testo, platform)) });
+    } catch (err) { errore(res, "search", err); }
+  });
+
+  app.get("/api/social/watchlist/preview", async (req: Request, res: Response) => {
+    if (!checkSecret(req, res)) return;
+    const platform = piattaforma(req.query.platform ?? "instagram");
+    const handle = String(req.query.handle ?? "").trim();
+    if (!platform || !handle) { res.status(400).json({ error: "handle e platform=youtube|instagram|tiktok" }); return; }
+    try {
+      res.json({ success: true, ...(await anteprimaCreator(platform, handle)) });
+    } catch (err) { errore(res, "preview", err); }
+  });
+
+  app.get("/api/social/watchlist/dashboard", async (req: Request, res: Response) => {
+    if (!checkSecret(req, res)) return;
+    const giorni = Number(req.query.giorni ?? 30);
+    if (!Number.isInteger(giorni) || giorni < 0 || giorni > 365) { res.status(400).json({ error: "giorni: da 0 (sempre) a 365" }); return; }
+    try {
+      res.json({ success: true, ...(await dashboardSocial(OWNER_USER_ID, idCanale(req.query.channel_id) ?? undefined, giorni)) });
+    } catch (err) { errore(res, "dashboard", err); }
+  });
+
+  app.get("/api/social/watchlist/report", async (req: Request, res: Response) => {
+    if (!checkSecret(req, res)) return;
+    try {
+      res.json({ success: true, report: await ultimoRapporto(OWNER_USER_ID, idCanale(req.query.channel_id)) });
+    } catch (err) { errore(res, "report", err); }
+  });
+
+  app.post("/api/social/watchlist/report", async (req: Request, res: Response) => {
+    if (!checkSecret(req, res)) return;
+    try {
+      await salvaRapporto(OWNER_USER_ID, idCanale(req.body?.channel_id), req.body?.report);
+      res.json({ success: true });
+    } catch (err) { errore(res, "report", err); }
+  });
+
+  // Dati raccolti altrove (IG/TikTok quando da qui non si leggono)
   app.post("/api/social/watchlist/ingest", async (req: Request, res: Response) => {
     if (!checkSecret(req, res)) return;
     try {

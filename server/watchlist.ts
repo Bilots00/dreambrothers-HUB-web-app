@@ -4,11 +4,10 @@
  * Monitora canali competitor su YouTube / Instagram / TikTok senza abbonamenti:
  *   - YouTube:   Data API v3 se YOUTUBE_API_KEY è impostata (gratis, 10k unità/giorno),
  *                altrimenti scraping di ytInitialData dalla pagina pubblica del canale.
- *   - Instagram: endpoint web pubblico web_profile_info (best effort — IG può bloccare
- *                gli IP dei datacenter; in quel caso i dati arrivano dall'agente VPS
- *                via POST /api/social/watchlist/ingest).
+ *   - Instagram: app Meta (instagramMeta.ts) per gli account business e creator,
+ *                Apify per quelli personali. Niente cookie, niente estensioni.
  *   - TikTok:    scraping del JSON __UNIVERSAL_DATA_FOR_REHYDRATION__ dal profilo
- *                pubblico (stesso fallback via agente VPS).
+ *                pubblico, con Apify come riserva.
  *
  * Outlier score (stessa semantica di Sandcastles): views del video / mediana delle
  * views degli altri video recenti dello stesso canale. 1.0x = baseline del canale.
@@ -17,6 +16,8 @@ import { AXIOS_TIMEOUT_MS } from "@shared/const";
 import { assertAndChargeApify } from "./apifyBudget";
 
 export type WatchPlatform = "youtube" | "instagram" | "tiktok";
+
+export type TipoContenuto = "reel" | "carosello" | "foto" | "video" | "short";
 
 export interface FetchedVideo {
   platformVideoId: string;
@@ -29,6 +30,7 @@ export interface FetchedVideo {
   comments?: number;
   shares?: number;
   durationSec?: number;
+  mediaType?: TipoContenuto;
 }
 
 export interface FetchedChannel {
@@ -36,6 +38,7 @@ export interface FetchedChannel {
   displayName?: string;
   avatarUrl?: string;
   followers?: number;
+  mediaCount?: number;
   platformChannelId?: string;
   videos: FetchedVideo[];
 }
@@ -111,6 +114,28 @@ export function computeOutlierScores(videos: { id: number; views: number }[]): M
     else scores.set(v.id, Math.round((v.views / base) * 100) / 100);
   }
   return scores;
+}
+
+/**
+ * Outlier di un canale intero. I post con le views si confrontano sulle views,
+ * quelli senza (foto e caroselli di Instagram) sui mi piace: prima prendevano
+ * 0x anche quando erano i migliori del canale. Chi non ha ne' views ne' mi piace
+ * resta fuori dalla mappa, perche' non c'e' niente da misurare.
+ */
+export function outlierCanale(posts: { id: number; views: number; likes: number }[]): Map<number, number> {
+  const conViews = posts.filter((p) => p.views > 0);
+  const conLike = posts.filter((p) => p.likes > 0);
+  const suViews = conViews.length >= 3 || conLike.length < 3;
+  const out = new Map<number, number>();
+  const unisci = (m: Map<number, number>) => m.forEach((v, k) => out.set(k, v));
+  if (suViews) unisci(computeOutlierScores(conViews));
+  if (conLike.length >= 3) {
+    const perLike = computeOutlierScores(conLike.map((p) => ({ id: p.id, views: p.likes })));
+    for (const p of conLike) {
+      if (!out.has(p.id)) out.set(p.id, perLike.get(p.id) ?? 1);
+    }
+  }
+  return out;
 }
 
 export function computeEngagementRate(v: { views: number; likes?: number; comments?: number; shares?: number }): number | null {
@@ -244,6 +269,27 @@ async function fetchYouTubeViaApi(handle: string, maxVideos: number): Promise<Fe
 }
 
 /** Fallback senza API key: ytInitialData dalla pagina /videos (+ /shorts). Date approssimate. */
+/**
+ * Views e data di una scheda video. Da fine settembre 2026 il testo a schermo e'
+ * solo "59" e "8d ago": il senso ("59 views", "8 days ago") sta nell'etichetta
+ * per i lettori di schermo. Si guarda prima quella, poi il testo di una volta.
+ */
+export function leggiRigheYouTube(parti: { text?: { content?: string }; accessibilityLabel?: string }[]): { views: number; publishedAt?: Date } {
+  const testi = parti.flatMap((p) => [p.accessibilityLabel, p.text?.content]).filter((t): t is string => Boolean(t));
+  return {
+    views: parseAbbreviatedCount(testi.find((t) => /view|visualizzazioni/i.test(t))),
+    publishedAt: parseRelativeDate(testi.find((t) => /\d+\s*(second|minute|hour|day|week|month|year)s?\s+ago/i.test(t))),
+  };
+}
+
+/** "3.77K subscribers" oppure "3.77 thousand subscribers". */
+export function leggiIscritti(testo: string): number | undefined {
+  const m = testo.match(/([\d.,]+)\s*(K|M|B|thousand|million|billion)?\s+subscribers?/i);
+  if (!m) return undefined;
+  const sigla = ({ thousand: "K", million: "M", billion: "B" } as Record<string, string>)[(m[2] ?? "").toLowerCase()] ?? m[2] ?? "";
+  return parseAbbreviatedCount(m[1] + sigla) || undefined;
+}
+
 async function fetchYouTubeViaScrape(handle: string): Promise<FetchedChannel> {
   const base = handle.startsWith("UC") && handle.length > 20
     ? `https://www.youtube.com/channel/${handle}`
@@ -262,8 +308,7 @@ async function fetchYouTubeViaScrape(handle: string): Promise<FetchedChannel> {
     if (metadata?.title) meta.displayName = metadata.title;
     meta.avatarUrl = metadata?.avatar?.thumbnails?.[0]?.url;
     meta.platformChannelId = metadata?.externalId;
-    const subsText = JSON.stringify(header ?? {}).match(/"([\d.,]+[KMB]?)\s+subscribers"/i)?.[1];
-    if (subsText) meta.followers = parseAbbreviatedCount(subsText);
+    meta.followers = leggiIscritti(JSON.stringify(header ?? {}));
 
     const videos: FetchedVideo[] = [];
     const walk = (node: unknown) => {
@@ -290,19 +335,17 @@ async function fetchYouTubeViaScrape(handle: string): Promise<FetchedChannel> {
           title: short.overlayMetadata?.primaryText?.content,
           // gli Shorts spesso non espongono la thumbnail nel JSON: la URL canonica esiste sempre
           thumbnailUrl: short.thumbnail?.sources?.[0]?.url ?? `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
-          views: parseAbbreviatedCount(short.overlayMetadata?.secondaryText?.content),
+          views: leggiRigheYouTube([...(short.overlayMetadata?.secondRow?.metadataParts ?? []), { text: short.overlayMetadata?.secondaryText }]).views,
         });
       }
       // Formato 2024+: lockupViewModel (ha sostituito videoRenderer nei tab canale)
       const lockup = obj.lockupViewModel;
       if (lockup?.contentId && /VIDEO|SHORT/.test(String(lockup.contentType ?? ""))) {
         const meta = lockup.metadata?.lockupMetadataViewModel;
-        const parts: { text?: { content?: string } }[] =
+        const parts: Parameters<typeof leggiRigheYouTube>[0] =
           meta?.metadata?.contentMetadataViewModel?.metadataRows?.flatMap(
             (r: { metadataParts?: unknown[] }) => r.metadataParts ?? []
           ) ?? [];
-        const viewsText = parts.map((p) => p.text?.content ?? "").find((t) => /view|visualizzazioni/i.test(t));
-        const dateText = parts.map((p) => p.text?.content ?? "").find((t) => /ago|fa\b/i.test(t));
         const overlays: any[] = lockup.contentImage?.thumbnailViewModel?.overlays ?? [];
         const badgeText = overlays
           .flatMap((o) => o?.thumbnailBottomOverlayViewModel?.badges ?? [])
@@ -318,14 +361,17 @@ async function fetchYouTubeViaScrape(handle: string): Promise<FetchedChannel> {
           thumbnailUrl:
             lockup.contentImage?.thumbnailViewModel?.image?.sources?.at(-1)?.url ??
             `https://i.ytimg.com/vi/${lockup.contentId}/hqdefault.jpg`,
-          views: parseAbbreviatedCount(viewsText),
-          publishedAt: parseRelativeDate(dateText),
+          ...leggiRigheYouTube(parts),
           durationSec: parseClockDuration(badgeText),
         });
       }
       Object.values(obj).forEach(walk);
     };
     walk(data);
+    // Tanti video e nessuna visualizzazione: la pagina e' cambiata di nuovo. Meglio un errore che salvare zeri.
+    if (videos.length >= 5 && videos.every((v) => v.views === 0)) {
+      throw new Error("YouTube ha cambiato la pagina: le visualizzazioni non si leggono più.");
+    }
     return { videos, meta };
   };
 
@@ -339,8 +385,9 @@ async function fetchYouTubeViaScrape(handle: string): Promise<FetchedChannel> {
   if (shortsHtml) {
     try {
       shortsVideos = parseTab(shortsHtml).videos;
-    } catch {
-      // parsing shorts fallito: non è un errore bloccante
+    } catch (err) {
+      // Non blocca i video lunghi, ma nei log si deve vedere.
+      console.warn(`[watchlist] Shorts di @${handle} non letti:`, err instanceof Error ? err.message : err);
     }
   }
 
@@ -359,116 +406,10 @@ export async function fetchYouTubeChannel(handle: string, maxVideos = 50): Promi
   return fetchYouTubeViaScrape(handle);
 }
 
-// ─── Instagram con SESSIONE (autonomo e affidabile) ───────────────────────────
-// Se IG_SESSION_COOKIE è nelle env (Railway) — es. "sessionid=...; ds_user_id=...;
-// csrftoken=..." — usiamo gli stessi endpoint interni del web client loggato:
-// funzionano anche da IP datacenter e danno le VIEWS vere dei reel.
-// ⚠️ Consiglio: usare i cookie di un account IG SECONDARIO, non quello del brand.
 /** Thumbnail pubblica e stabile di un post/reel IG. Il path /p/ funziona per TUTTI
  * i media (i reel su /reel/.../media/ danno 404). Verificato caricabile in browser. */
 export function igCanonicalThumb(code: string, _isVideo?: boolean): string {
   return `https://www.instagram.com/p/${code}/media/?size=l`;
-}
-
-async function igSessionHeaders(): Promise<Record<string, string> | null> {
-  const cookie = (process.env.IG_SESSION_COOKIE ?? "").trim();
-  if (!cookie) return null;
-  return {
-    "User-Agent": BROWSER_UA,
-    "x-ig-app-id": "936619743392459",
-    Cookie: cookie,
-    Accept: "*/*",
-    Referer: "https://www.instagram.com/",
-  };
-}
-
-export async function fetchInstagramViaSession(handle: string): Promise<FetchedChannel> {
-  const headers = await igSessionHeaders();
-  if (!headers) throw new Error("IG_SESSION_COOKIE non configurato");
-  const r1 = await fetch(`https://www.instagram.com/api/v1/users/web_profile_info/?username=${encodeURIComponent(handle)}`, {
-    headers, signal: AbortSignal.timeout(AXIOS_TIMEOUT_MS),
-  });
-  if (!r1.ok) throw new Error(`IG sessione (profilo): HTTP ${r1.status} — cookie scaduto?`);
-  const user = ((await r1.json()) as { data?: { user?: any } })?.data?.user;
-  if (!user?.id) throw new Error(`IG sessione: profilo "@${handle}" non leggibile`);
-
-  const r2 = await fetch(`https://www.instagram.com/api/v1/feed/user/${user.id}/?count=18`, {
-    headers, signal: AbortSignal.timeout(AXIOS_TIMEOUT_MS),
-  });
-  if (!r2.ok) throw new Error(`IG sessione (feed): HTTP ${r2.status}`);
-  const items: any[] = ((await r2.json()) as { items?: any[] })?.items ?? [];
-
-  return {
-    handle,
-    displayName: user.full_name || handle,
-    avatarUrl: user.profile_pic_url,
-    followers: Number(user.edge_followed_by?.count ?? user.follower_count ?? 0),
-    platformChannelId: String(user.id),
-    videos: items.filter((m) => m?.code).map((m) => ({
-      platformVideoId: String(m.code),
-      url: `https://www.instagram.com/${m.media_type === 2 ? "reel" : "p"}/${m.code}/`,
-      // thumbnail canonica /media/ (non scade) invece dell'URL firmato che dura ore
-      thumbnailUrl: igCanonicalThumb(String(m.code), m.media_type === 2),
-      title: (m.caption?.text ?? "").slice(0, 500),
-      publishedAt: m.taken_at ? new Date(Number(m.taken_at) * 1000) : undefined,
-      views: Number(m.play_count ?? m.view_count ?? m.ig_play_count ?? 0),
-      likes: Number(m.like_count ?? 0),
-      comments: Number(m.comment_count ?? 0),
-    })),
-  };
-}
-
-// ─── Instagram (best effort, endpoint web pubblico) ───────────────────────────
-export async function fetchInstagramChannel(handle: string): Promise<FetchedChannel> {
-  // 1° scelta: sessione configurata (views vere, funziona dai datacenter)
-  if (process.env.IG_SESSION_COOKIE) {
-    try {
-      return await fetchInstagramViaSession(handle);
-    } catch (err) {
-      console.warn(`[watchlist] IG sessione fallita per @${handle}, provo anonimo:`, err instanceof Error ? err.message : err);
-    }
-  }
-  const url = `https://www.instagram.com/api/v1/users/web_profile_info/?username=${encodeURIComponent(handle)}`;
-  const res = await fetch(url, {
-    headers: {
-      "User-Agent": BROWSER_UA,
-      "x-ig-app-id": "936619743392459", // app id pubblico del web client di Instagram
-      Accept: "*/*",
-      Referer: `https://www.instagram.com/${handle}/`,
-    },
-    signal: AbortSignal.timeout(AXIOS_TIMEOUT_MS),
-  });
-  if (res.status === 404) throw new Error(`Profilo Instagram "@${handle}" non trovato`);
-  if (!res.ok) {
-    throw new Error(
-      `Instagram ha bloccato la richiesta (HTTP ${res.status}). I dati per questo canale possono arrivare dall'agente VPS via /api/social/watchlist/ingest`
-    );
-  }
-  const json = (await res.json()) as { data?: { user?: any } };
-  const user = json.data?.user;
-  if (!user) throw new Error(`Profilo Instagram "@${handle}" non leggibile (login richiesto?)`);
-
-  const edges: any[] = user.edge_owner_to_timeline_media?.edges ?? [];
-  return {
-    handle,
-    displayName: user.full_name || handle,
-    avatarUrl: user.profile_pic_url,
-    followers: Number(user.edge_followed_by?.count ?? 0),
-    platformChannelId: user.id,
-    videos: edges.filter((e) => e?.node?.shortcode).map((e) => {
-      const n = e.node;
-      return {
-        platformVideoId: String(n.shortcode),
-        url: `https://www.instagram.com/${n.is_video ? "reel" : "p"}/${n.shortcode}/`,
-        thumbnailUrl: igCanonicalThumb(String(n.shortcode), Boolean(n.is_video)),
-        title: n.edge_media_to_caption?.edges?.[0]?.node?.text?.slice(0, 500),
-        publishedAt: n.taken_at_timestamp ? new Date(n.taken_at_timestamp * 1000) : undefined,
-        views: Number(n.video_view_count ?? n.video_play_count ?? 0),
-        likes: Number(n.edge_liked_by?.count ?? n.edge_media_preview_like?.count ?? 0),
-        comments: Number(n.edge_media_to_comment?.count ?? 0),
-      };
-    }),
-  };
 }
 
 // ─── TikTok (scraping JSON di rehydration) ────────────────────────────────────
@@ -489,7 +430,7 @@ export async function fetchTikTokChannel(handle: string): Promise<FetchedChannel
   const userInfo = scope["webapp.user-detail"]?.userInfo;
   if (!userInfo?.user) {
     throw new Error(
-      `Profilo TikTok "@${handle}" non leggibile dal server (TikTok blocca spesso gli IP datacenter). I dati possono arrivare dall'agente VPS via /api/social/watchlist/ingest`
+      `Profilo TikTok "@${handle}" non leggibile dal server (TikTok blocca spesso gli IP datacenter). Si prova con Apify.`
     );
   }
 
@@ -534,10 +475,10 @@ export function hasApifyToken(): boolean {
   return Boolean(process.env.APIFY_TOKEN);
 }
 
-export async function apifyRunSync<T>(actorId: string, input: unknown): Promise<T[]> {
+export async function apifyRunSync<T>(actorId: string, input: unknown, costoUsd?: number): Promise<T[]> {
   const token = process.env.APIFY_TOKEN;
   if (!token) throw new Error("APIFY_TOKEN non configurato nelle variabili d'ambiente");
-  await assertAndChargeApify(actorId); // budget guard mensile (piano free $5)
+  await assertAndChargeApify(actorId, costoUsd); // guardia sul credito mensile (piano free $5)
   const url = `https://api.apify.com/v2/acts/${actorId}/run-sync-get-dataset-items?token=${encodeURIComponent(token)}&timeout=120`;
   const res = await fetch(url, {
     method: "POST",
@@ -617,42 +558,75 @@ export async function apifyRunAsync<T>(
   return items;
 }
 
+/**
+ * Profilo Instagram via Apify: serve per gli account personali, che Meta non mostra.
+ * Due Actor, prezzi del piano gratuito letti il 2026-12-19:
+ *  - instagram-profile-scraper: follower e ultimi post, circa 0,003 $;
+ *  - instagram-reel-scraper: views di 12 reel, 0,0026 $ l'uno + 0,001 $.
+ * Circa 0,035 $ a lettura. Una volta a settimana sono 0,15 $ al mese per account.
+ */
+const REEL_LETTI = 12;
 export async function fetchInstagramViaApify(handle: string): Promise<FetchedChannel> {
-  type IgProfile = {
-    error?: string;
-    username?: string;
-    fullName?: string;
-    followersCount?: number;
-    profilePicUrl?: string;
-    profilePicUrlHD?: string;
-    id?: string;
-    latestPosts?: Array<{
-      id?: string; type?: string; shortCode?: string; caption?: string; url?: string;
-      displayUrl?: string; likesCount?: number; commentsCount?: number;
-      videoViewCount?: number; videoPlayCount?: number; timestamp?: string;
-    }>;
+  type Post = {
+    id?: string; type?: string; shortCode?: string; caption?: string; url?: string;
+    displayUrl?: string; likesCount?: number; commentsCount?: number;
+    videoViewCount?: number; videoPlayCount?: number; videoDuration?: number; timestamp?: string;
   };
-  const items = await apifyRunSync<IgProfile>("apify~instagram-profile-scraper", { usernames: [handle] });
+  type IgProfile = {
+    error?: string; username?: string; fullName?: string; followersCount?: number; postsCount?: number;
+    profilePicUrl?: string; profilePicUrlHD?: string; id?: string; latestPosts?: Post[];
+  };
+  const items = await apifyRunSync<IgProfile>("apify~instagram-profile-scraper", { usernames: [handle] }, 0.003);
   const p = items.find((i) => !i.error);
-  if (!p) throw new Error(`Apify: profilo Instagram "@${handle}" non trovato (${items[0]?.error ?? "nessun risultato"})`);
+  if (!p) throw new Error(`Il profilo Instagram @${handle} non esiste o non è pubblico.`);
+
+  // Le views stanno solo nell'Actor dei reel. Se fallisce restano follower e mi piace.
+  const reel = await apifyRunSync<Post>(
+    "apify~instagram-reel-scraper",
+    { username: [handle], resultsLimit: REEL_LETTI, skipPinnedPosts: true },
+    0.001 + REEL_LETTI * 0.0026,
+  ).catch((err) => {
+    console.warn(`[watchlist] views dei reel non lette per @${handle}:`, err instanceof Error ? err.message : err);
+    return [] as Post[];
+  });
   return {
     handle,
     displayName: p.fullName || handle,
     avatarUrl: p.profilePicUrlHD ?? p.profilePicUrl,
-    followers: Number(p.followersCount ?? 0),
+    followers: p.followersCount,
+    mediaCount: p.postsCount,
     platformChannelId: p.id,
-    videos: (p.latestPosts ?? []).filter((m) => m.shortCode || m.url).map((m) => ({
-      platformVideoId: String(m.shortCode ?? m.id),
-      url: m.url ?? `https://www.instagram.com/p/${m.shortCode}/`,
-      // thumbnail canonica se abbiamo lo shortCode (non scade), altrimenti il displayUrl Apify
-      thumbnailUrl: m.shortCode ? igCanonicalThumb(String(m.shortCode), (m.type ?? "").toLowerCase().includes("video")) : m.displayUrl,
+    videos: unisciPostApify(p.latestPosts ?? [], reel),
+  };
+}
+
+type PostApify = {
+  type?: string; shortCode?: string; caption?: string; displayUrl?: string; likesCount?: number; commentsCount?: number;
+  videoViewCount?: number; videoPlayCount?: number; videoDuration?: number; timestamp?: string;
+};
+
+/** Un post per codice: i reel con le views vincono sulla copia senza views del profilo. */
+export function unisciPostApify(profilo: PostApify[], reel: PostApify[]): FetchedVideo[] {
+  const perCodice = new Map<string, FetchedVideo>();
+  const aggiungi = (m: PostApify, eReel: boolean) => {
+    if (!m.shortCode) return;
+    const tipo = (m.type ?? "").toLowerCase();
+    perCodice.set(m.shortCode, {
+      platformVideoId: m.shortCode,
+      url: `https://www.instagram.com/${eReel ? "reel" : "p"}/${m.shortCode}/`,
+      thumbnailUrl: m.displayUrl ?? igCanonicalThumb(m.shortCode),
       title: m.caption?.slice(0, 500),
       publishedAt: m.timestamp ? new Date(m.timestamp) : undefined,
-      views: Number(m.videoViewCount ?? m.videoPlayCount ?? 0),
-      likes: Number(m.likesCount ?? 0),
+      views: Number(m.videoPlayCount ?? m.videoViewCount ?? 0),
+      likes: Math.max(0, Number(m.likesCount ?? 0)), // -1 = mi piace nascosti
       comments: Number(m.commentsCount ?? 0),
-    })),
+      durationSec: m.videoDuration != null ? Math.round(Number(m.videoDuration)) : undefined,
+      mediaType: eReel || tipo === "video" ? "reel" : tipo === "sidecar" ? "carosello" : "foto",
+    });
   };
+  profilo.forEach((m) => aggiungi(m, false));
+  reel.forEach((m) => aggiungi(m, true));
+  return Array.from(perCodice.values());
 }
 
 export async function fetchTikTokViaApify(handle: string, maxVideos = 25): Promise<FetchedChannel> {
@@ -693,8 +667,14 @@ export async function fetchTikTokViaApify(handle: string, maxVideos = 25): Promi
 }
 
 // ─── Dispatch ─────────────────────────────────────────────────────────────────
-export async function fetchChannel(platform: WatchPlatform, handle: string): Promise<FetchedChannel> {
-  if (platform === "youtube") return fetchYouTubeChannel(handle);
-  if (platform === "instagram") return fetchInstagramChannel(handle);
-  return fetchTikTokChannel(handle);
+/** YouTube e TikTok. Instagram passa da instagramMeta.ts. */
+export async function fetchChannel(platform: Exclude<WatchPlatform, "instagram">, handle: string): Promise<FetchedChannel> {
+  return platform === "youtube" ? fetchYouTubeChannel(handle) : fetchTikTokChannel(handle);
+}
+
+/** Formato del post, quando la fonte non lo dice. */
+export function tipoDaUrl(platform: string, url: string): TipoContenuto | null {
+  if (platform === "youtube") return url.includes("/shorts/") ? "short" : "video";
+  if (platform === "tiktok") return "video";
+  return /\/reels?\//.test(url) ? "reel" : null;
 }

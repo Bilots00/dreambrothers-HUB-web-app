@@ -35,6 +35,7 @@ import Chargebacks from "./pages/Chargebacks";
 import Finance from "./pages/Finance";
 import SocialDrafts from "./pages/SocialDrafts";
 import SocialWatchlist from "./pages/SocialWatchlist";
+import SocialDashboard from "./pages/SocialDashboard";
 import SeoResearch from "./pages/SeoResearch";
 import SeoBlogs from "./pages/SeoBlogs";
 import SeoApprovals from "./pages/SeoApprovals";
@@ -98,6 +99,7 @@ function AppRouter() {
       <Route path="/social/create">{withLayout(SocialMedia)}</Route>
       <Route path="/social/drafts">{withLayout(SocialDrafts)}</Route>
       <Route path="/social/watchlist">{withLayout(SocialWatchlist)}</Route>
+      <Route path="/social/dashboard">{withLayout(SocialDashboard)}</Route>
       <Route path="/social">{() => { window.location.replace("/social/calendar"); return null; }}</Route>
 
       {/* SEO & RESEARCH */}

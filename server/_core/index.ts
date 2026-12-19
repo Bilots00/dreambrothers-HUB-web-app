@@ -649,6 +649,40 @@ async function runMigrations() {
   } catch (err) {
     console.warn("[Migrate] colonna liked su watchlist_videos non aggiunta:", err);
   }
+  // Dashboard social: formato del post, letture giornaliere, rapporti
+  try {
+    const res: any = await db.execute(sql`SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'watchlist_videos' AND COLUMN_NAME = 'mediaType'`);
+    const rows = Array.isArray(res) ? (Array.isArray(res[0]) ? res[0] : res) : [];
+    if (!rows || rows.length === 0) {
+      await db.execute(sql`ALTER TABLE watchlist_videos ADD COLUMN mediaType VARCHAR(16) NULL`);
+    }
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS watchlist_channel_days (
+      channelId INT NOT NULL,
+      day VARCHAR(10) NOT NULL,
+      followers BIGINT NOT NULL DEFAULT 0,
+      PRIMARY KEY (channelId, day)
+    )`);
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS watchlist_video_days (
+      videoId INT NOT NULL,
+      day VARCHAR(10) NOT NULL,
+      channelId INT NOT NULL,
+      views BIGINT NOT NULL DEFAULT 0,
+      capturedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (videoId, day),
+      INDEX idx_watch_vday_channel (channelId, day)
+    )`);
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS watchlist_reports (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      userId INT NOT NULL,
+      channelId INT NULL,
+      contentJson JSON NOT NULL,
+      createdAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_watch_report (userId, channelId, createdAt)
+    )`);
+    console.log("[Migrate] dashboard social: mediaType, letture giornaliere e rapporti pronti");
+  } catch (err) {
+    console.warn("[Migrate] dashboard social non pronta:", err);
+  }
 }
 
 function isPortAvailable(port: number): Promise<boolean> {
